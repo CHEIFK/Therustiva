@@ -136,7 +136,25 @@
         <p class="eyebrow">05 — Start a conversation</p>
         <h2>Everyday can feel<br><em>a little more considered.</em></h2>
         <p>Want to know more about Therustiva or discuss a business enquiry? We'd be happy to hear from you.</p>
-        <a class="button button-light" href="mailto:hello@therustiva.com?subject=Enquiry%20for%20Therustiva">Write to us <span aria-hidden="true">↗</span></a>
+        <form class="contact-form" id="contact-form">
+          <div class="contact-form-row">
+            <label>
+              <span>Your name</span>
+              <input name="name" type="text" autocomplete="name" maxlength="100" required>
+            </label>
+            <label>
+              <span>Your email</span>
+              <input name="email" type="email" autocomplete="email" maxlength="254" required>
+            </label>
+          </div>
+          <label>
+            <span>Your message</span>
+            <textarea name="message" rows="4" maxlength="5000" required></textarea>
+          </label>
+          <input class="contact-honeypot" name="website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true">
+          <button class="button button-light" type="submit">Send enquiry <span aria-hidden="true">↗</span></button>
+          <p class="contact-form-status" id="contact-form-status" role="status" aria-live="polite"></p>
+        </form>
         <span class="contact-url">THERUSTIVA.COM</span>
       </div>
     </section>

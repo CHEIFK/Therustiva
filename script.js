@@ -19,3 +19,45 @@ if (menuButton && nav) {
 
 const year = document.querySelector("#year");
 if (year) year.textContent = new Date().getFullYear();
+
+
+// Therustiva enquiry form: submits to the Cloudflare Pages Function.
+const contactForm = document.querySelector("#contact-form");
+if (contactForm) {
+  const status = document.querySelector("#contact-form-status");
+  const submitButton = contactForm.querySelector('button[type="submit"]');
+
+  contactForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    status.textContent = "";
+    submitButton.disabled = true;
+    submitButton.setAttribute("aria-busy", "true");
+
+    const formData = new FormData(contactForm);
+    const payload = {
+      name: String(formData.get("name") || "").trim(),
+      email: String(formData.get("email") || "").trim(),
+      message: String(formData.get("message") || "").trim(),
+      website: String(formData.get("website") || "").trim()
+    };
+
+    try {
+      const response = await fetch("/api/send-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || "We couldn't send your enquiry. Please try again.");
+      }
+      contactForm.reset();
+      status.textContent = "Thank you. Your enquiry has been sent.";
+    } catch (error) {
+      status.textContent = error.message || "Something went wrong. Please try again.";
+    } finally {
+      submitButton.disabled = false;
+      submitButton.removeAttribute("aria-busy");
+    }
+  });
+}
