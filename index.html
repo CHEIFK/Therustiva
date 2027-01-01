@@ -14,6 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <script src="script.js" defer></script>
+  <script type="module" src="auth/auth-ui.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -30,6 +31,11 @@
         <a href="#how">How it works</a>
         <a href="#story">Our approach</a>
         <a href="#faq">FAQs</a>
+        <button type="button" class="nav-auth-btn" id="nav-auth-btn">Sign in</button>
+        <button type="button" class="nav-account-btn" id="nav-account-btn" hidden>
+          <span class="nav-account-mark" id="nav-account-initial" aria-hidden="true"></span>
+          <span id="nav-account-username">Account</span>
+        </button>
         <a class="nav-cta" href="#contact">Get in touch <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
@@ -164,5 +170,176 @@
     <div class="container footer-top"><a class="brand brand-footer" href="#"><span class="brand-mark">T</span><span>THERUSTIVA<span class="brand-dot">.</span></span></a><p>A considered way to clean.</p><a class="back-top" href="#">Back to top ↑</a></div>
     <div class="container footer-bottom"><span>© <span id="year"></span> Therustiva. All rights reserved.</span><span>Made for the everyday.</span><a href="mailto:hello@therustiva.com">hello@therustiva.com</a></div>
   </footer>
+
+  <dialog id="auth-dialog" class="auth-dialog" closedby="any" aria-labelledby="auth-dialog-title">
+    <div class="auth-dialog-card">
+      <div class="auth-dialog-head">
+        <p class="eyebrow"><span class="eyebrow-line"></span> Member access</p>
+        <button type="button" class="auth-close-btn" id="auth-close-btn" aria-label="Close sign-in dialog">
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <h1 id="auth-dialog-title" class="auth-dialog-title">Sign in to <em>Therustiva.</em></h1>
+      <p id="auth-dialog-subtitle" class="auth-dialog-subtitle">Access your Therustiva account using your username and password.</p>
+
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button type="button" class="auth-tab" id="tab-signin" role="tab" aria-selected="true" aria-controls="panel-signin" data-mode="signin">Sign in</button>
+        <button type="button" class="auth-tab" id="tab-register" role="tab" aria-selected="false" aria-controls="panel-register" data-mode="register" tabindex="-1">Create account</button>
+      </div>
+
+      <div id="panel-signin" class="auth-panel" role="tabpanel" aria-labelledby="tab-signin">
+        <form id="signin-form" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label for="signin-username">Username</label>
+            <input
+              id="signin-username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+              minlength="3"
+              maxlength="20"
+              pattern="[A-Za-z0-9_-]{3,20}"
+              aria-invalid="false"
+              data-error="signin-username-error"
+              autofocus
+            >
+            <div id="signin-username-error" class="auth-field-error">
+              Enter your username (3–20 letters, numbers, _ or -).
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <label for="signin-password">Password</label>
+            <div class="auth-pw-wrap">
+              <input
+                id="signin-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                enterkeyhint="done"
+                required
+                minlength="6"
+                maxlength="128"
+                aria-invalid="false"
+                data-error="signin-password-error"
+              >
+              <button type="button" class="auth-pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+            <div id="signin-password-error" class="auth-field-error">
+              Please enter your password (at least 6 characters).
+            </div>
+          </div>
+
+          <p class="auth-status" id="signin-status" role="status" aria-live="polite"></p>
+          <button type="submit" class="button button-dark auth-submit" data-idle-label="Sign in">
+            <span class="auth-btn-label">Sign in</span> <span aria-hidden="true">→</span>
+          </button>
+        </form>
+      </div>
+
+      <div id="panel-register" class="auth-panel" role="tabpanel" aria-labelledby="tab-register" hidden>
+        <form id="register-form" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label for="register-username">Username</label>
+            <span id="register-username-hint" class="auth-hint">3–20 characters: letters, numbers, _ or -. Case-insensitive.</span>
+            <input
+              id="register-username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              required
+              minlength="3"
+              maxlength="20"
+              pattern="[A-Za-z0-9_-]{3,20}"
+              aria-describedby="register-username-hint"
+              aria-invalid="false"
+              data-error="register-username-error"
+            >
+            <div id="register-username-error" class="auth-field-error">
+              Use 3–20 characters with letters, numbers, _ or -.
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <label for="register-password">Password</label>
+            <span id="register-password-hint" class="auth-hint">At least 8 characters.</span>
+            <div class="auth-pw-wrap">
+              <input
+                id="register-password"
+                name="password"
+                type="password"
+                autocomplete="new-password"
+                enterkeyhint="done"
+                required
+                minlength="8"
+                maxlength="128"
+                aria-describedby="register-password-hint"
+                aria-invalid="false"
+                data-error="register-password-error"
+              >
+              <button type="button" class="auth-pw-toggle" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+            <div id="register-password-error" class="auth-field-error">
+              Password must be at least 8 characters.
+            </div>
+          </div>
+
+          <p class="auth-status" id="register-status" role="status" aria-live="polite"></p>
+          <button type="submit" class="button button-dark auth-submit" data-idle-label="Create account">
+            <span class="auth-btn-label">Create account</span> <span aria-hidden="true">→</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="account-dialog" class="auth-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <div class="auth-dialog-card">
+      <div class="auth-dialog-head">
+        <p class="eyebrow"><span class="eyebrow-line"></span> Account</p>
+        <button type="button" class="auth-close-btn" id="account-close-btn" aria-label="Close account dialog">
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <h1 id="account-dialog-title" class="auth-dialog-title">Welcome, <em id="account-heading-username">member</em>.</h1>
+      <p class="auth-dialog-subtitle">Your session stays signed in on this browser until you sign out.</p>
+
+      <dl class="account-meta">
+        <div class="account-meta-row">
+          <dt>Username</dt>
+          <dd id="account-meta-username">—</dd>
+        </div>
+        <div class="account-meta-row">
+          <dt>Account type</dt>
+          <dd id="account-meta-role">Member</dd>
+        </div>
+        <div class="account-meta-row">
+          <dt>Member since</dt>
+          <dd id="account-meta-created">—</dd>
+        </div>
+        <div class="account-meta-row">
+          <dt>Last sign-in</dt>
+          <dd id="account-meta-login">—</dd>
+        </div>
+      </dl>
+
+      <p class="auth-status" id="account-status" role="status" aria-live="polite"></p>
+
+      <div class="account-actions">
+        <button type="button" class="button button-dark auth-submit" id="auth-logout-btn" data-idle-label="Sign out">
+          <span class="auth-btn-label">Sign out</span> <span aria-hidden="true">→</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

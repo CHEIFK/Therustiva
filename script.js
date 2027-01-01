@@ -8,8 +8,8 @@ if (menuButton && nav) {
     menuButton.setAttribute("aria-label", isOpen ? "Close navigation" : "Open navigation");
   });
 
-  nav.querySelectorAll("a").forEach((link) => {
-    link.addEventListener("click", () => {
+  nav.querySelectorAll("a, button").forEach((item) => {
+    item.addEventListener("click", () => {
       nav.classList.remove("open");
       menuButton.setAttribute("aria-expanded", "false");
       menuButton.setAttribute("aria-label", "Open navigation");
