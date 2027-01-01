@@ -56,7 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const syncBannerText = document.getElementById("notes-sync-banner-text");
   const syncSigninBtn = document.getElementById("notes-signin-cta");
 
-  if (!openNotesBtn || !notesDialog || !notesListEl || !notesForm) return;
+  if (!openNotesBtn || openNotesBtn.tagName === "A" || !notesDialog || !notesListEl || !notesForm) return;
 
   setupDialogLightDismiss(notesDialog);
 
