@@ -19,6 +19,16 @@ import {
   getUserProfile,
   clearSessionLoginMarker
 } from "./firestore-profile.js";
+import {
+  flushDirtyNotes,
+  migrateGuestDataToUid,
+  setActiveSyncUser
+} from "../sync/sync-engine.js";
+import {
+  attemptCrossSubdomainSso,
+  establishSsoSession,
+  markSubdomainLoggedOut
+} from "./sso-client.js";
 
 const CONFIG_NOTICE =
   "Firebase Web App credentials for project therustiva have not been added to auth/firebase-config.js yet.";
@@ -163,7 +173,6 @@ function resetPasswordToggles(root) {
 document.addEventListener("DOMContentLoaded", () => {
   const openAuthBtn = document.getElementById("nav-auth-btn");
   const openAccountBtn = document.getElementById("nav-account-btn");
-  const accountInitialEl = document.getElementById("nav-account-initial");
   const accountUsernameNavEl = document.getElementById("nav-account-username");
 
   const authDialog = document.getElementById("auth-dialog");
@@ -296,14 +305,12 @@ document.addEventListener("DOMContentLoaded", () => {
         openAccountBtn.hidden = false;
         openAccountBtn.setAttribute("aria-label", `Account menu for @${username}`);
       }
-      if (accountInitialEl) accountInitialEl.textContent = username[0].toUpperCase();
       if (accountUsernameNavEl) accountUsernameNavEl.textContent = `@${username}`;
 
       populateAccountDialog(user, profile);
     } else {
       if (openAuthBtn) openAuthBtn.hidden = false;
       if (openAccountBtn) openAccountBtn.hidden = true;
-      if (accountInitialEl) accountInitialEl.textContent = "";
       if (accountUsernameNavEl) accountUsernameNavEl.textContent = "Account";
     }
   }
@@ -473,6 +480,10 @@ document.addEventListener("DOMContentLoaded", () => {
         console.warn("[Therustiva Auth] Profile sync failed after sign-in:", profileErr);
       }
 
+      await establishSsoSession(user).catch((ssoErr) => {
+        console.warn("[Therustiva SSO] Session cookie sync skipped:", ssoErr);
+      });
+
       updateHeaderAuthState(user, currentProfile);
       authDialog.close();
     } catch (error) {
@@ -522,6 +533,10 @@ document.addEventListener("DOMContentLoaded", () => {
         console.warn("[Therustiva Auth] Profile creation failed after signup:", profileErr);
       }
 
+      await establishSsoSession(user).catch((ssoErr) => {
+        console.warn("[Therustiva SSO] Session cookie sync skipped:", ssoErr);
+      });
+
       updateHeaderAuthState(user, currentProfile);
       authDialog.close();
     } catch (error) {
@@ -542,11 +557,19 @@ document.addEventListener("DOMContentLoaded", () => {
     setSubmitBusy(logoutBtn, true, idleLabel);
 
     try {
+      markSubdomainLoggedOut();
+      await flushDirtyNotes().catch(() => {});
       await signOut(auth);
       clearSessionLoginMarker(uid);
+      setActiveSyncUser(null, null);
       currentUser = null;
       currentProfile = null;
       updateHeaderAuthState(null, null);
+      window.dispatchEvent(
+        new CustomEvent("therustiva:authchange", {
+          detail: { user: null, profile: null }
+        })
+      );
       accountDialog.close();
     } catch (error) {
       setStatus(accountStatus, friendlyAuthError(error), "error");
@@ -559,20 +582,40 @@ document.addEventListener("DOMContentLoaded", () => {
     onAuthStateChanged(auth, async (user) => {
       currentUser = user;
       if (!user) {
+        const ssoSignedIn = await attemptCrossSubdomainSso(auth).catch(() => false);
+        if (ssoSignedIn) return;
+
         currentProfile = null;
+        setActiveSyncUser(null, null);
         updateHeaderAuthState(null, null);
+        window.dispatchEvent(
+          new CustomEvent("therustiva:authchange", {
+            detail: { user: null, profile: null }
+          })
+        );
         return;
       }
 
+      setActiveSyncUser(user, currentProfile);
       updateHeaderAuthState(user, currentProfile);
       try {
         currentProfile = await ensureUserProfile(user);
+        setActiveSyncUser(user, currentProfile);
+        await migrateGuestDataToUid(user, currentProfile).catch((err) => {
+          console.warn("[Therustiva Sync] Guest migration deferred:", err);
+        });
         updateHeaderAuthState(user, currentProfile);
+        window.dispatchEvent(
+          new CustomEvent("therustiva:authchange", {
+            detail: { user, profile: currentProfile }
+          })
+        );
       } catch (error) {
         console.warn("[Therustiva Auth] Unable to load Firestore profile:", error);
       }
     });
   } else {
+    setActiveSyncUser(null, null);
     updateHeaderAuthState(null, null);
   }
 });

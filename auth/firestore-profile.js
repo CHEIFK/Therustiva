@@ -7,6 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 import { db } from "./firebase.js";
 import { extractUsernameFromEmail } from "./auth-helpers.js";
+import { sanitizePreferencesPatch } from "../sync/sync-helpers.js";
 
 const LAST_LOGIN_PREFIX = "therustiva_last_login_";
 const pendingSyncs = new Map();
@@ -134,4 +135,28 @@ export async function getUserProfile(uid) {
   if (!db || !uid) return null;
   const snap = await getDoc(doc(db, "users", uid));
   return snap.exists() ? snap.data() : null;
+}
+
+export { sanitizePreferencesPatch };
+
+/**
+ * Updates bounded user preferences inside `/users/{uid}` using field-level merge.
+ *
+ * @param {string} uid
+ * @param {Record<string, unknown>} patch
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export async function updateUserPreferences(uid, patch) {
+  const clean = sanitizePreferencesPatch(patch);
+  if (!db || !uid || Object.keys(clean).length === 0) return clean;
+
+  const updates = {
+    preferencesUpdatedAt: serverTimestamp()
+  };
+  for (const [key, value] of Object.entries(clean)) {
+    updates[`preferences.${key}`] = value;
+  }
+
+  await updateDoc(doc(db, "users", uid), updates);
+  return clean;
 }

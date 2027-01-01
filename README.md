@@ -15,25 +15,41 @@ Before deploying:
 The API key is read only from the Cloudflare environment and is never included
 in browser JavaScript or committed to this repository.
 
-## Authentication & Firestore (`therustiva`)
+## Authentication, SSO & Sync (`therustiva`)
 
-Therustiva uses Firebase Authentication (Email/Password) and Cloud Firestore
-(`(default)` in `asia-south1`) directly from static hosting with no extra
-frameworks, build steps, Cloud Run services, or billing required.
+Therustiva uses Firebase Authentication (Email/Password + Custom Tokens) and
+Cloud Firestore (`(default)` in `asia-south1`) with offline persistence and
+cross-subdomain Single Sign-On across `*.therustiva.com`—with no extra frameworks,
+Google Cloud Run services, or billing upgrades required.
 
 Users enter only a username and password. Usernames are normalized to lowercase
-and mapped internally to synthetic emails (`<username>@therustiva.local`) so
-case-insensitive uniqueness and password verification are handled by Firebase
-Authentication. User profiles are stored in Firestore at `/users/{uid}` without
-passwords or email addresses.
+and mapped internally to synthetic emails (`<username>@therustiva.local`).
+Profiles, preferences, notes (`#nav-note-btn`), and per-app states live in
+Firestore under `/users/{uid}/...` with strict owner-only security rules.
 
 ### Setup checklist
 
-1. In Firebase Console for project `therustiva`, open **Project settings → General → Your apps** and copy the Web App config (`apiKey`, `messagingSenderId`, `appId`, etc.) into [auth/firebase-config.js](auth/firebase-config.js).
-2. Confirm **Authentication → Sign-in method → Email/Password** is enabled.
-3. Under **Authentication → Settings → Authorized domains**, ensure your Cloudflare Pages production domain (`therustiva.com`) and preview domain (`*.pages.dev`) are listed.
-4. Deploy the prototype Firestore Security Rules (`firestore.rules`) to `(default)` in `asia-south1`:
+1. Web App credentials for `therustiva` are already configured in [auth/firebase-config.js](auth/firebase-config.js).
+2. Confirm **Authentication → Sign-in method → Email/Password** is enabled in Firebase Console.
+3. Under **Authentication → Settings → Authorized domains**, list `therustiva.com`, all active subdomains (`play.therustiva.com`, `blog.therustiva.com`, `notes.therustiva.com`, plus any future subdomains), and `*.pages.dev` if using preview URLs.
+4. Deploy Firestore Security Rules to `(default)` in `asia-south1`:
    ```sh
-   firebase deploy --only firestore:rules
+   npx -y firebase-tools deploy --only firestore:rules
    ```
 5. Review and verify `firestore.rules` before broad public launch.
+
+### Cross-subdomain SSO (Cloudflare Pages secrets)
+
+To enable silent one-login authentication across `*.therustiva.com` via
+[functions/api/sso/session.js](functions/api/sso/session.js) and
+[functions/api/sso/token.js](functions/api/sso/token.js), add these environment
+variables/secrets in Cloudflare Pages (**Settings → Environment variables**):
+
+- `SSO_COOKIE_SECRET`: random secret (>= 32 chars) used to HMAC-sign `therustiva_sso`.
+- `SSO_COOKIE_SECRET_PREVIOUS` *(optional)*: previous secret accepted during key rotation.
+- `FIREBASE_CLIENT_EMAIL`: Service Account `client_email` from Firebase Console → Project settings → Service accounts.
+- `FIREBASE_PRIVATE_KEY`: matching Service Account `private_key` (PEM).
+- `SSO_ALLOWED_ORIGINS` *(optional)*: comma-separated list of additional exact `https://<subdomain>.therustiva.com` origins beyond the base list in [shared/sso-origins.js](shared/sso-origins.js).
+
+Notes on logout behavior:
+- Signing out on one subdomain clears only that subdomain's local Firebase Auth session and records a per-origin opt-out marker in `localStorage`; the shared `therustiva_sso` cookie and active sessions on other subdomains remain intact.

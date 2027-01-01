@@ -5,7 +5,12 @@ import {
   indexedDBLocalPersistence,
   browserLocalPersistence
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
-import { getFirestore } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager
+} from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 import { firebaseConfig, isFirebaseConfigured } from "./firebase-config.js";
 
 const isConfigured = isFirebaseConfigured(firebaseConfig);
@@ -18,8 +23,16 @@ let persistenceReady = Promise.resolve();
 if (isConfigured) {
   app = getApps().length ? getApp() : initializeApp(firebaseConfig);
   auth = getAuth(app);
-  // Connects to the `(default)` Firestore database (configured in asia-south1).
-  db = getFirestore(app);
+  // Connects to `(default)` Firestore with multi-tab IndexedDB offline persistence.
+  try {
+    db = initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+      })
+    });
+  } catch {
+    db = getFirestore(app);
+  }
   persistenceReady = setPersistence(auth, indexedDBLocalPersistence)
     .catch(() => setPersistence(auth, browserLocalPersistence))
     .catch(() => {});
