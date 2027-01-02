@@ -60,13 +60,14 @@ html, body {
   touch-action: none;
 }
 
-/* Infinite Whiteboard Viewport */
+/* Infinite Board Viewport */
 #board-viewport {
   position: fixed;
   inset: 0;
   overflow: hidden;
   background-color: var(--board-bg);
   cursor: grab;
+  touch-action: none;
   transition: background-color 0.28s ease;
 }
 
@@ -441,6 +442,7 @@ html, body {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--note-subtle, rgba(0,0,0,0.16)) transparent;
+  touch-action: pan-y;
 }
 
 .note-text::placeholder {
@@ -466,6 +468,7 @@ html, body {
   scrollbar-width: thin;
   scrollbar-color: var(--note-subtle, rgba(0,0,0,0.16)) transparent;
   padding-right: 2px;
+  touch-action: pan-y;
 }
 
 .check-item {
@@ -643,6 +646,8 @@ html, body {
 .draw-tool-toggle.is-active{background:var(--chrome-active);border-color:var(--chrome-text)}
 .draw-mode-hint{color:var(--chrome-text);font:11px var(--ui-font);font-weight:600;white-space:nowrap;padding:5px 9px;border-radius:8px;background:var(--chrome-hover);border:1px solid var(--chrome-border)}
 #board-viewport.mode-draw{touch-action:none}
+#board-viewport.mode-draw .note-text,
+#board-viewport.mode-draw .note-checklist{touch-action:none}
 
 /* Floating Top-Left Brand + Board Burger Pill */
 .hud-top-left {
@@ -737,7 +742,10 @@ html, body {
   z-index: 1000;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 2px;
+  max-width: calc(100vw - 228px);
   padding: 4px;
   background: var(--chrome-bg);
   border: 1px solid var(--chrome-border);
@@ -745,6 +753,10 @@ html, body {
   box-shadow: var(--chrome-shadow);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
+}
+
+.hud-top-right.is-drawing-hud {
+  border-radius: 20px;
 }
 
 .hud-icon-btn {
@@ -920,6 +932,7 @@ html, body {
   padding: 8px;
   scrollbar-width: thin;
   scrollbar-color: rgba(120, 120, 110, 0.26) transparent;
+  touch-action: pan-y;
 }
 
 .popover-scroll::-webkit-scrollbar {
@@ -1598,6 +1611,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible,
   pointer-events: none;
 }
 
+#toast-action {
+  display: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 /* Smooth hydration fade when signed-in session is restoring */
 body.auth-hydrating #notes-layer,
 body.auth-hydrating #drawing-layer,
@@ -1945,9 +1966,22 @@ body.theme-dark .account-sync-badge[data-state="syncing"] {
 
 @media (max-width: 820px) {
   .hud-top-right {
-    max-width: calc(100vw - 110px);
+    max-width: calc(100vw - 224px);
     flex-wrap: wrap;
     justify-content: flex-end;
+    border-radius: 20px;
+  }
+  .draw-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
+    border-radius: 16px;
+    gap: 6px 8px;
+  }
+  .draw-mode-hint {
+    white-space: normal;
+    text-align: right;
+    max-width: 100%;
   }
   .sync-status-chip {
     display: none;
@@ -1967,6 +2001,12 @@ body.theme-dark .account-sync-badge[data-state="syncing"] {
   }
 }
 
+@media (max-width: 520px) {
+  .hud-top-right {
+    max-width: calc(100vw - 124px);
+  }
+}
+
 @media (max-width: 440px) {
   .hud-pill-divider {
     margin: 0 1px;
@@ -1981,6 +2021,264 @@ body.theme-dark .account-sync-badge[data-state="syncing"] {
   }
 }
 
-#toast-action {
+/* Native Auth Dialog (Therustiva account sign-in / registration inside Notes) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(18, 22, 19, 0.44);
+  backdrop-filter: blur(5px);
+}
+
+.notes-auth-dialog {
+  width: min(430px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--chrome-border);
+  border-radius: 18px;
+  background: var(--chrome-bg-solid);
+  color: var(--chrome-text);
+  box-shadow: var(--menu-shadow);
+  overflow: auto;
+  touch-action: pan-y;
+  user-select: text;
+}
+
+.notes-auth-card {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+}
+
+.notes-auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.notes-auth-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--chrome-muted);
+}
+
+.notes-auth-close {
+  width: 34px;
+  height: 34px;
+  margin: -6px -6px 0 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--chrome-text);
+  font-size: 20px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.notes-auth-close:hover {
+  background: var(--chrome-hover);
+  border-color: var(--chrome-border);
+}
+
+.notes-auth-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  color: var(--chrome-text);
+}
+
+.notes-auth-subtitle {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--chrome-muted);
+}
+
+.notes-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 16px;
+  background: var(--chrome-hover);
+  border: 1px solid var(--chrome-border);
+  border-radius: 10px;
+}
+
+.notes-auth-tab {
+  min-height: 38px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--chrome-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.notes-auth-tab[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.notes-auth-field {
+  margin-bottom: 14px;
+}
+
+.notes-auth-field label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--chrome-text);
+}
+
+.notes-auth-hint {
+  display: block;
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--chrome-muted);
+}
+
+.notes-auth-field input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 9px;
+  background: var(--chrome-bg-solid);
+  color: var(--chrome-text);
+  font-size: max(1rem, 1em);
+  line-height: 1.4;
+  user-select: text;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+body.theme-dark .notes-auth-field input {
+  background: rgba(18, 20, 25, 0.65);
+}
+
+.notes-auth-field input:focus {
+  border-color: var(--chrome-text);
+}
+
+.notes-auth-field.has-error input,
+.notes-auth-field:has(:user-invalid) input {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.notes-auth-pw-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.notes-auth-pw-wrap input {
+  padding-right: 68px;
+}
+
+.notes-auth-pw-toggle {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  min-width: 56px;
+  padding: 0 10px;
+  border: 1px solid var(--chrome-border);
+  border-radius: 6px;
+  background: var(--chrome-hover);
+  color: var(--chrome-text);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.notes-auth-pw-toggle:hover {
+  background: var(--chrome-active);
+}
+
+.notes-auth-error {
   display: none;
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
+.notes-auth-field.has-error .notes-auth-error,
+.notes-auth-field:has(:user-invalid) .notes-auth-error {
+  display: block;
+}
+
+.notes-auth-status {
+  min-height: 18px;
+  margin: 4px 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--chrome-muted);
+}
+
+.notes-auth-status[data-tone="error"] {
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.notes-auth-submit {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 13px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.notes-auth-submit:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.notes-auth-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.notes-auth-guest-note {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--chrome-border);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--chrome-muted);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog::backdrop {
+    backdrop-filter: none;
+  }
 }

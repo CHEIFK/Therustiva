@@ -79,9 +79,7 @@ dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:rgba(24,
 .account-meta-row{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px}
 .account-meta dt{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#535f58;font-weight:600}
 .account-meta dd{margin:0;color:var(--forest);font-weight:600;text-align:right;word-break:break-word}
-.account-actions{margin-top:8px;display:flex;flex-direction:column;gap:10px}
-.auth-btn-secondary{background:var(--cream);color:var(--forest);border:1px solid var(--line)}
-.auth-btn-secondary:hover{background:var(--sage-light)}
+.account-actions{margin-top:8px}
 .notes-dialog{width:min(760px,calc(100% - 32px))}
 .notes-header-row{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
 .notes-header-row .auth-dialog-title{margin-bottom:6px}

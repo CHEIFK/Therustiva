@@ -4,7 +4,7 @@
   /* -------------------------------------------------------------
      Constants: Curated Classic Palettes, Surfaces, Offline Fonts
      ------------------------------------------------------------- */
-  const STORAGE_KEY = 'whiteboard_note_v1';
+  const LEGACY_STORAGE_KEY = 'whiteboard_note_v1';
   const SCOPE_KEY_PREFIX = 'therustiva:v1:';
   const SESSION_HINT_KEY = `${SCOPE_KEY_PREFIX}notes_has_session_hint`;
   const MIN_ZOOM = 0.2;
@@ -177,6 +177,7 @@
   let activeDrag = null;
   let activeResize = null;
   let activePan = null;
+  let eraserGesture = null;
   const activePointers = new Map();
   let pinchState = null;
 
@@ -203,6 +204,7 @@
   const quickSearchBtn = document.getElementById('quick-search-btn');
   const quickFitBtn = document.getElementById('quick-fit-btn');
   const toolDrawBtn = document.getElementById('tool-draw-btn');
+  const hudTopRight = document.querySelector('.hud-top-right');
   const drawingLayer = document.getElementById('drawing-layer');
   const drawControls = document.getElementById('draw-controls');
   const drawModeHint = document.getElementById('draw-mode-hint');
@@ -235,6 +237,7 @@
   const accountRegisterBtn = document.getElementById('account-register-btn');
   const accountSyncNowBtn = document.getElementById('account-sync-now-btn');
   const accountSignoutBtn = document.getElementById('account-signout-btn');
+  const notesAuthDialog = document.getElementById('notes-auth-dialog');
 
   const uid = () => 'n_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
   const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -344,7 +347,10 @@
       n0?.title === 'Welcome' &&
       n0?.color === 'ivory' &&
       n0?.mode === 'accent' &&
-      String(n0?.text || '').startsWith('Welcome to your infinite whiteboard.') &&
+      (
+        String(n0?.text || '').startsWith('Welcome to your infinite whiteboard.') ||
+        String(n0?.text || '').startsWith('Welcome to your Infinite Board.')
+      ) &&
       n1?.title === 'Quick tips' &&
       n1?.color === 'butter' &&
       n1?.mode === 'checklist' &&
@@ -392,8 +398,10 @@
     if (category && Object.prototype.hasOwnProperty.call(dirtyFlags, category)) {
       dirtyFlags[category] = true;
     }
-    if (category === 'camera' && !dirtyFlags.notes && !dirtyFlags.drawings && !dirtyFlags.board) {
-      lastChangedCategory = 'camera';
+    if (category === 'camera') {
+      if (!dirtyFlags.notes && !dirtyFlags.drawings && !dirtyFlags.board) {
+        lastChangedCategory = 'camera';
+      }
     } else if (category) {
       lastChangedCategory = category;
     }
@@ -445,7 +453,7 @@
     }
 
     if (accountPopTitle) {
-      accountPopTitle.textContent = isAuth ? `@${cloudStatus.username}` : 'Local whiteboard';
+      accountPopTitle.textContent = isAuth ? `@${cloudStatus.username}` : 'Local Infinite Board';
     }
     if (accountPopSub) {
       if (isAuth) {
@@ -473,7 +481,7 @@
     if (accountPopNote) {
       accountPopNote.textContent = cloudStatus.detail || (
         isAuth
-          ? 'Your whiteboard syncs automatically across devices.'
+          ? 'Your Infinite Board syncs automatically across devices.'
           : 'Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.'
       );
     }
@@ -488,7 +496,7 @@
     if (saving) {
       saveDot.classList.add('is-saving');
       menuStatusText.textContent = 'Saving…';
-      if (cloudStatus.authenticated && cloudStatus.state !== 'offline') {
+      if (cloudStatus.authenticated && cloudStatus.state !== 'offline' && cloudStatus.state !== 'error') {
         cloudStatus = {
           ...cloudStatus,
           state: navigator.onLine === false ? 'offline' : 'saving',
@@ -595,12 +603,12 @@
     };
   }
 
-  function seedStarterNotes() {
-    state = defaultState();
+  function buildStarterState() {
+    const starter = defaultState();
     const now = Date.now();
     // Center camera nicely around origin
-    state.camera = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), zoom: 1 };
-    state.notes = [
+    starter.camera = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), zoom: 1 };
+    starter.notes = [
       normalizeNote({
         id: uid(),
         x: -425, y: -135, w: 284, h: 256, z: 1,
@@ -610,7 +618,7 @@
         font: 'editorial',
         fontSize: 'm',
         mode: 'accent',
-        text: 'Welcome to your infinite whiteboard.\n\nCapture thoughts, plan projects, collect ideas, and keep everything in one calm space.\n\nDouble-click anywhere to create a note. Drag notes to arrange your board, and use the pencil tool to sketch freely. Your work saves automatically in this browser.',
+        text: 'Welcome to your Infinite Board.\n\nCapture thoughts, plan projects, collect ideas, and keep everything in one calm space.\n\nDouble-click anywhere to create a note. Drag notes to arrange your board, and use the pencil tool to sketch freely. Your work saves automatically in this browser.',
         createdAt: now, updatedAt: now
       }),
       normalizeNote({
@@ -644,6 +652,11 @@
         createdAt: now, updatedAt: now
       })
     ];
+    return starter;
+  }
+
+  function seedStarterNotes() {
+    state = buildStarterState();
   }
 
   /* -------------------------------------------------------------
@@ -666,15 +679,27 @@
     updateHistoryButtons();
   }
 
+  function restoreHistorySnapshot(snapshot) {
+    const prevIds = new Set(state.notes.map(n => n.id));
+    const parsed = JSON.parse(snapshot);
+    const now = Date.now();
+    const restoredNotes = (Array.isArray(parsed) ? parsed : parsed.notes || []).map(normalizeNote);
+    const nextDeleted = !Array.isArray(parsed) && parsed.deletedNotes ? { ...parsed.deletedNotes } : { ...(state.deletedNotes || {}) };
+    for (const n of restoredNotes) {
+      if (!prevIds.has(n.id)) {
+        n.updatedAt = Math.max(n.updatedAt || 0, now);
+      }
+      delete nextDeleted[n.id];
+    }
+    state.notes = restoredNotes;
+    state.drawings = Array.isArray(parsed) ? (state.drawings || []) : (parsed.drawings || []);
+    state.deletedNotes = nextDeleted;
+  }
+
   function undo() {
     if (!undoStack.length) return;
     redoStack.push(snapshotNotes());
-    const previous = JSON.parse(undoStack.pop());
-    state.notes = (Array.isArray(previous) ? previous : previous.notes || []).map(normalizeNote);
-    state.drawings = Array.isArray(previous) ? (state.drawings || []) : (previous.drawings || []);
-    if (!Array.isArray(previous) && previous.deletedNotes) {
-      state.deletedNotes = previous.deletedNotes;
-    }
+    restoreHistorySnapshot(undoStack.pop());
     markChanged('notes');
     markChanged('drawings');
     renderDrawings();
@@ -688,12 +713,7 @@
   function redo() {
     if (!redoStack.length) return;
     undoStack.push(snapshotNotes());
-    const next = JSON.parse(redoStack.pop());
-    state.notes = (Array.isArray(next) ? next : next.notes || []).map(normalizeNote);
-    state.drawings = Array.isArray(next) ? (state.drawings || []) : (next.drawings || []);
-    if (!Array.isArray(next) && next.deletedNotes) {
-      state.deletedNotes = next.deletedNotes;
-    }
+    restoreHistorySnapshot(redoStack.pop());
     markChanged('notes');
     markChanged('drawings');
     renderDrawings();
@@ -1031,6 +1051,15 @@
 
     const burger = el.querySelector('.note-burger-btn');
     if (burger) burger.classList.toggle('is-open', openNoteMenuId === n.id);
+
+    if (n.mode === 'checklist') {
+      requestAnimationFrame(() => {
+        el.querySelectorAll('.check-input').forEach(t => {
+          t.style.height = 'auto';
+          t.style.height = t.scrollHeight + 'px';
+        });
+      });
+    }
   }
 
   function getNoteRenderSignature(n) {
@@ -1131,6 +1160,7 @@
           n.updatedAt = Date.now();
           renderNoteHeader(el, n);
           renderNoteBody(el, n);
+          refreshNoteSignature(n);
           scheduleSave();
         });
 
@@ -1160,6 +1190,7 @@
             n.updatedAt = Date.now();
             renderNoteHeader(el, n);
             renderNoteBody(el, n);
+            refreshNoteSignature(n);
             scheduleSave();
             const inputs = el.querySelectorAll('.check-input');
             if (inputs[idx + 1]) inputs[idx + 1].focus();
@@ -1169,6 +1200,7 @@
             n.updatedAt = Date.now();
             renderNoteHeader(el, n);
             renderNoteBody(el, n);
+            refreshNoteSignature(n);
             scheduleSave();
             const inputs = el.querySelectorAll('.check-input');
             const focusIdx = Math.max(0, idx - 1);
@@ -1191,6 +1223,7 @@
           n.updatedAt = Date.now();
           renderNoteHeader(el, n);
           renderNoteBody(el, n);
+          refreshNoteSignature(n);
           scheduleSave();
         });
 
@@ -1211,6 +1244,7 @@
         n.updatedAt = Date.now();
         renderNoteHeader(el, n);
         renderNoteBody(el, n);
+        refreshNoteSignature(n);
         scheduleSave();
         const inputs = el.querySelectorAll('.check-input');
         if (inputs.length) inputs[inputs.length - 1].focus();
@@ -1354,6 +1388,9 @@
       if (activeResize.changed) {
         pushUndo(activeResize.prevSnapshot);
         n.updatedAt = Date.now();
+        refreshNoteSignature(n);
+        const dateEl = el.querySelector('.note-date');
+        if (dateEl) dateEl.textContent = formatDateShort(n.updatedAt);
         markChanged('notes');
         persistNow();
       }
@@ -1403,6 +1440,10 @@
           if (preserveFocused && focusedNoteId === n.id) {
             const wasTitle = activeEl.classList.contains('note-title');
             const wasText = activeEl.classList.contains('note-text');
+            const wasCheck = activeEl.classList.contains('check-input');
+            const checkIdx = wasCheck
+              ? Array.prototype.indexOf.call(el.querySelectorAll('.check-input'), activeEl)
+              : -1;
             const selStart = typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
             const selEnd = typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
             renderNoteHeader(el, n);
@@ -1411,7 +1452,9 @@
               ? el.querySelector('.note-title')
               : wasText
                 ? el.querySelector('.note-text')
-                : null;
+                : wasCheck && checkIdx >= 0
+                  ? el.querySelectorAll('.check-input')[checkIdx] || null
+                  : null;
             if (restored) {
               restored.focus();
               if (selStart !== null && selEnd !== null && typeof restored.setSelectionRange === 'function') {
@@ -1451,6 +1494,7 @@
     const el = noteEls.get(id);
     if (el) el.style.zIndex = String(n.z);
     if (record) {
+      refreshNoteSignature(n);
       markChanged('notes');
       persistNow();
     }
@@ -1469,6 +1513,7 @@
     state.notes.forEach(x => {
       const el = noteEls.get(x.id);
       if (el) el.style.zIndex = String(x.z);
+      refreshNoteSignature(x);
     });
     markChanged('notes');
     persistNow();
@@ -1568,12 +1613,13 @@
     persistNow();
 
     if (el) {
+      noteEls.delete(id);
+      physicsMap.delete(id);
+      renderedNoteSigs.delete(id);
       el.classList.add('is-deleting');
       el.style.transform += ' scale(0.92)';
       setTimeout(() => {
         el.remove();
-        noteEls.delete(id);
-        physicsMap.delete(id);
       }, 190);
     }
 
@@ -1736,6 +1782,7 @@
       const matches = [...stroke.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)];
       if (!matches.length) { kept.push(stroke); continue; }
       const pts = matches.map(m => ({x:Number(m[1]), y:Number(m[2])}));
+      let strokeChanged = false;
       let segment = [];
       const flush = () => {
         if (segment.length > 1) kept.push({...stroke, d: segment.map((pt,i) => `${i ? 'L' : 'M'} ${pt.x} ${pt.y}`).join(' ')});
@@ -1743,17 +1790,22 @@
       };
       for (const pt of pts) {
         if (Math.hypot(pt.x-worldPoint.x, pt.y-worldPoint.y) <= radius + (Number(stroke.width)||3)/2) {
-          changed = true; flush();
+          changed = true; strokeChanged = true; flush();
         } else segment.push(pt);
       }
       flush();
-      if (!changed && pts.length === 1) kept.push(stroke);
+      if (!strokeChanged && pts.length === 1) kept.push(stroke);
     }
     if (changed) {
+      if (eraserGesture && !eraserGesture.pushed) {
+        pushUndo(eraserGesture.prevSnapshot);
+        eraserGesture.pushed = true;
+      }
       state.drawings = kept;
       renderDrawings();
       scheduleSave(80, 'drawings');
     }
+    return changed;
   }
 
   viewport.addEventListener('pointerdown', e => {
@@ -1761,7 +1813,12 @@
     e.preventDefault();
     e.stopImmediatePropagation();
     const p = screenToWorld(e.clientX, e.clientY);
-    if (drawMode === 'eraser') { pushUndo(); eraseAt(p); return; }
+    if (drawMode === 'eraser') {
+      eraserGesture = { pointerId: e.pointerId, prevSnapshot: snapshotNotes(), pushed: false };
+      try { viewport.setPointerCapture(e.pointerId); } catch {}
+      eraseAt(p);
+      return;
+    }
     // A stationary tap/click exits drawing; a drag draws. Touch uses the same pointer path.
     activeStroke = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false, startWorld: p, d: '', color: '#000000', width: penSize, element: null };
     const pointerId = e.pointerId, sx = e.clientX, sy = e.clientY;
@@ -1784,7 +1841,9 @@
       eraserCursorRing.style.height = diameter + 'px';
       eraserCursorRing.style.left = e.clientX + 'px';
       eraserCursorRing.style.top = e.clientY + 'px';
-      if (e.buttons & 1) eraseAt(screenToWorld(e.clientX, e.clientY));
+      if ((eraserGesture && eraserGesture.pointerId === e.pointerId) || (e.buttons & 1)) {
+        eraseAt(screenToWorld(e.clientX, e.clientY));
+      }
       return;
     }
     eraserCursorRing.classList.remove('visible');
@@ -1819,6 +1878,14 @@
   });
 
   function finishStroke(e) {
+    if (eraserGesture && (!e || eraserGesture.pointerId === e.pointerId)) {
+      const pid = eraserGesture.pointerId;
+      eraserGesture = null;
+      try { viewport.releasePointerCapture(pid); } catch {}
+      if (e && e.pointerType && e.pointerType !== 'mouse') {
+        eraserCursorRing.classList.remove('visible');
+      }
+    }
     if (!activeStroke || (e && activeStroke.pointerId !== e.pointerId)) return;
     const strokeState = activeStroke;
     activeStroke = null;
@@ -2413,7 +2480,10 @@
     if (confirmClearBoard) {
       const bar = document.createElement('div');
       bar.className = 'confirm-bar';
-      bar.innerHTML = `<span>Clear all ${state.notes.length} notes?</span>`;
+      const clearPrompt = state.notes.length
+        ? `Clear all ${state.notes.length} note${state.notes.length === 1 ? '' : 's'}?`
+        : 'Clear all drawings?';
+      bar.innerHTML = `<span>${clearPrompt}</span>`;
       const actions = document.createElement('div');
       actions.className = 'confirm-actions';
       const cancel = document.createElement('button');
@@ -2447,8 +2517,8 @@
       bar.appendChild(actions);
       dataSec.appendChild(bar);
     } else {
-      addDataItem(ICONS.trash, 'Clear whiteboard', { danger: true }, () => {
-        if (!state.notes.length) return;
+      addDataItem(ICONS.trash, 'Clear Infinite Board', { danger: true }, () => {
+        if (!state.notes.length && !(state.drawings && state.drawings.length)) return;
         confirmClearBoard = true;
         renderBoardMenu();
       });
@@ -2474,7 +2544,14 @@
 
     // 8. Account & Sync Summary
     const accSec = document.createElement('div');
+    accSec.id = 'board-account-section';
     accSec.className = 'menu-section';
+    renderBoardAccountSection(accSec);
+    boardMenuBody.appendChild(accSec);
+  }
+
+  function renderBoardAccountSection(accSec) {
+    if (!accSec) return;
     accSec.innerHTML = `<div class="section-label"><span>Account</span><span>${escapeHtml(cloudStatus.label || 'Saved locally')}</span></div>`;
     const accCard = document.createElement('div');
     accCard.className = 'board-account-card';
@@ -2507,7 +2584,7 @@
       signinBtn.textContent = 'Sign in';
       signinBtn.addEventListener('click', () => {
         closeBoardMenu();
-        handleAuthRedirect('signin');
+        handleOpenAuthModal('signin');
       });
       const regBtn = document.createElement('button');
       regBtn.type = 'button';
@@ -2515,14 +2592,13 @@
       regBtn.textContent = 'Create account';
       regBtn.addEventListener('click', () => {
         closeBoardMenu();
-        handleAuthRedirect('register');
+        handleOpenAuthModal('register');
       });
       accBtns.appendChild(signinBtn);
       accBtns.appendChild(regBtn);
     }
     accCard.appendChild(accBtns);
     accSec.appendChild(accCard);
-    boardMenuBody.appendChild(accSec);
   }
 
   function escapeHtml(s) {
@@ -2548,14 +2624,14 @@
   }
 
   function exportJSON() {
-    if (saveTimer) persistNow({ triggerCloud: false });
+    if (saveTimer) persistNow();
     const date = new Date().toISOString().slice(0, 10);
-    triggerDownload(`whiteboard-backup-${date}.json`, JSON.stringify(state, null, 2), 'application/json');
+    triggerDownload(`infinite-board-backup-${date}.json`, JSON.stringify(state, null, 2), 'application/json');
     showToast('Backup exported');
   }
 
   function exportMarkdown() {
-    const lines = ['# Whiteboard Notes', ''];
+    const lines = ['# Infinite Board Notes', ''];
     const sorted = [...state.notes].sort((a, b) => (a.y - b.y) || (a.x - b.x));
     sorted.forEach((n, idx) => {
       const heading = n.title.trim() || `Note ${idx + 1}`;
@@ -2568,7 +2644,7 @@
       lines.push('');
     });
     const date = new Date().toISOString().slice(0, 10);
-    triggerDownload(`whiteboard-notes-${date}.md`, lines.join('\n'), 'text/markdown');
+    triggerDownload(`infinite-board-notes-${date}.md`, lines.join('\n'), 'text/markdown');
     showToast('Markdown exported');
   }
 
@@ -2582,6 +2658,8 @@
         const parsed = JSON.parse(String(reader.result));
         if (!parsed || !Array.isArray(parsed.notes)) throw new Error('Invalid');
         pushUndo();
+        const prevDeleted = state.deletedNotes || {};
+        const now = Date.now();
         const base = defaultState();
         state = normalizeLoadedState({
           initialized: true,
@@ -2591,11 +2669,17 @@
           board: Object.assign(base.board, parsed.board || {}),
           camera: Object.assign(base.camera, parsed.camera || {}),
           hasUserEdits: true,
-          boardUpdatedAt: Date.now(),
-          cameraUpdatedAt: Date.now(),
-          drawingsUpdatedAt: Date.now(),
-          lastSaved: Date.now()
+          boardUpdatedAt: now,
+          cameraUpdatedAt: now,
+          drawingsUpdatedAt: now,
+          lastSaved: now
         });
+        for (const n of state.notes) {
+          if (prevDeleted[n.id]) {
+            n.updatedAt = Math.max(n.updatedAt || 0, now);
+          }
+          if (state.deletedNotes) delete state.deletedNotes[n.id];
+        }
         applyBoardAppearance();
         syncAllNotesDOM();
         renderDrawings();
@@ -2621,16 +2705,24 @@
     toolSelectBtn.classList.toggle('is-active', tool === 'select');
     toolPanBtn.classList.toggle('is-active', tool === 'pan');
     toolDrawBtn.classList.toggle('is-active', tool === 'draw');
+    hudTopRight?.classList.toggle('is-drawing-hud', tool === 'draw');
     viewport.classList.toggle('mode-select', tool === 'select');
     viewport.classList.toggle('mode-pan', tool === 'pan');
     viewport.classList.toggle('mode-draw', tool === 'draw');
-    viewport.style.touchAction = tool === 'draw' ? 'none' : 'pan-x pan-y';
+    viewport.style.touchAction = 'none';
     drawControls.hidden = tool !== 'draw';
     drawModeHint.hidden = tool !== 'draw';
-    if (tool !== 'draw') eraserCursorRing.classList.remove('visible');
-    if (tool !== 'draw') { drawMode = 'pencil'; eraserBtn.classList.remove('is-active'); eraserBtn.setAttribute('aria-pressed', 'false'); }
+    if (tool !== 'draw') {
+      eraserCursorRing.classList.remove('visible');
+      drawMode = 'pencil';
+      eraserBtn.classList.remove('is-active');
+      eraserBtn.setAttribute('aria-pressed', 'false');
+      clearDrawingsBtn.classList.remove('visible');
+      toolDrawBtn.title = 'Draw on board (D)';
+    }
     toolDrawBtn.setAttribute('aria-pressed', String(tool === 'draw'));
     if (tool !== 'draw' && activeStroke) finishStroke({pointerId: activeStroke.pointerId});
+    if (tool !== 'draw' && eraserGesture) finishStroke({pointerId: eraserGesture.pointerId});
   }
 
   drawSizeInput.addEventListener('input', () => { penSize = Number(drawSizeInput.value) || 3; });
@@ -2653,23 +2745,15 @@
     scheduleSave(80, 'drawings');
   });
 
-  function buildAuthBrokerRedirectUrl(mode) {
-    const brokerOrigin = window.location.pathname.startsWith('/apps/notes')
-      ? window.location.origin
-      : 'https://therustiva.com';
-    const target = new URL('/', brokerOrigin);
-    target.searchParams.set('auth', mode === 'register' ? 'register' : 'signin');
-    target.searchParams.set('returnTo', window.location.href);
-    return target.toString();
-  }
-
-  function handleAuthRedirect(mode) {
+  function handleOpenAuthModal(mode) {
     if (saveTimer) persistNow({ triggerCloud: false });
-    if (externalAuthBridge && typeof externalAuthBridge.redirectToAuth === 'function') {
-      externalAuthBridge.redirectToAuth(mode);
+    if (externalAuthBridge && typeof externalAuthBridge.openAuthModal === 'function') {
+      externalAuthBridge.openAuthModal(mode);
       return;
     }
-    window.location.assign(buildAuthBrokerRedirectUrl(mode));
+    if (notesAuthDialog && !notesAuthDialog.open) {
+      notesAuthDialog.showModal();
+    }
   }
 
   function handleSignOutRequest() {
@@ -2713,11 +2797,11 @@
   accountPopover?.addEventListener('pointerdown', e => e.stopPropagation());
   accountSigninBtn?.addEventListener('click', () => {
     closeAccountPopover();
-    handleAuthRedirect('signin');
+    handleOpenAuthModal('signin');
   });
   accountRegisterBtn?.addEventListener('click', () => {
     closeAccountPopover();
-    handleAuthRedirect('register');
+    handleOpenAuthModal('register');
   });
   accountSyncNowBtn?.addEventListener('click', () => {
     if (externalAuthBridge && typeof externalAuthBridge.syncNow === 'function') {
@@ -2767,6 +2851,7 @@
      Keyboard Shortcuts
      ------------------------------------------------------------- */
   window.addEventListener('keydown', e => {
+    if (notesAuthDialog?.open) return;
     const tag = (document.activeElement && document.activeElement.tagName) || '';
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA';
 
@@ -2779,12 +2864,13 @@
       return;
     }
 
-    if (!isTyping && e.key.toLowerCase() === 'd') {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!isTyping && !mod && !e.altKey && e.key.toLowerCase() === 'd') {
       e.preventDefault();
       setTool(boardTool === 'draw' ? 'select' : 'draw');
       return;
     }
-    if (!isTyping && e.key.toLowerCase() === 'v') {
+    if (!isTyping && !mod && !e.altKey && e.key.toLowerCase() === 'v') {
       setTool('select');
       return;
     }
@@ -2798,8 +2884,6 @@
       }
       return;
     }
-
-    const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       toggleBoardMenu(true);
@@ -2872,6 +2956,11 @@
   window.addEventListener('blur', () => {
     spaceHeld = false;
     viewport.classList.remove('space-held');
+    eraserCursorRing.classList.remove('visible');
+  });
+
+  document.documentElement.addEventListener('pointerleave', () => {
+    eraserCursorRing.classList.remove('visible');
   });
 
   window.addEventListener('resize', () => {
@@ -2927,8 +3016,10 @@
       if (saveTimer) persistNow({ triggerCloud: false });
     },
     createStarterState() {
-      seedStarterNotes();
-      return JSON.parse(JSON.stringify(state));
+      return buildStarterState();
+    },
+    isInteracting() {
+      return Boolean(activeDrag || activeResize || activeStroke || activePan || eraserGesture);
     },
     readGuestMigrationCandidate() {
       const guestKey = scopeAreaKey('guest', 'whiteboard_v1');
@@ -3021,7 +3112,11 @@
     setCloudSyncState(nextStatus) {
       cloudStatus = { ...cloudStatus, ...(nextStatus || {}) };
       updateSaveStatus(Boolean(saveTimer));
-      if (isBoardMenuOpen) renderBoardMenu();
+      if (isBoardMenuOpen) {
+        const accSec = document.getElementById('board-account-section');
+        if (accSec) renderBoardAccountSection(accSec);
+        else renderBoardMenu();
+      }
     },
     setSessionHint(active) {
       try {
@@ -3044,7 +3139,6 @@
     },
     registerAuthBridge(bridge) {
       externalAuthBridge = bridge || null;
-    },
-    buildAuthBrokerRedirectUrl
+    }
   };
 })();

@@ -29,7 +29,6 @@ import {
   establishSsoSession,
   markSubdomainLoggedOut
 } from "./sso-client.js";
-import { validateReturnUrl } from "../shared/sso-origins.js";
 
 const CONFIG_NOTICE =
   "Firebase Web App credentials for project therustiva have not been added to auth/firebase-config.js yet.";
@@ -193,27 +192,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const accountDialog = document.getElementById("account-dialog");
   const accountCloseBtn = document.getElementById("account-close-btn");
-  const accountSubtitle = document.getElementById("account-dialog-subtitle");
   const accountHeadingUsername = document.getElementById("account-heading-username");
   const accountMetaUsername = document.getElementById("account-meta-username");
   const accountMetaRole = document.getElementById("account-meta-role");
   const accountMetaCreated = document.getElementById("account-meta-created");
   const accountMetaLogin = document.getElementById("account-meta-login");
   const accountStatus = document.getElementById("account-status");
-  const accountContinueBtn = document.getElementById("account-continue-btn");
   const logoutBtn = document.getElementById("auth-logout-btn");
 
   if (!authDialog || !accountDialog || !signinForm || !registerForm) return;
-
-  const urlParams = new URLSearchParams(window.location.search);
-  const rawAuthParam = (urlParams.get("auth") || "").trim().toLowerCase();
-  const requestedAuthMode =
-    rawAuthParam === "register" ? "register" : rawAuthParam === "signin" ? "signin" : null;
-  let pendingReturnTo = validateReturnUrl(urlParams.get("returnTo"), {
-    currentOrigin: window.location.origin
-  });
-  let handledInitialAuthQuery = false;
-  let switchingAccountForReturn = false;
 
   const announcer = createLiveAnnouncer();
   const interactedFields = new WeakSet();
@@ -223,102 +210,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   setupDialogLightDismiss(authDialog);
   setupDialogLightDismiss(accountDialog);
-
-  function getReturnHostLabel() {
-    if (!pendingReturnTo) return "";
-    try {
-      return new URL(pendingReturnTo).hostname;
-    } catch {
-      return "";
-    }
-  }
-
-  function clearAuthQueryParams() {
-    try {
-      const current = new URL(window.location.href);
-      if (!current.searchParams.has("auth") && !current.searchParams.has("returnTo")) return;
-      current.searchParams.delete("auth");
-      current.searchParams.delete("returnTo");
-      window.history.replaceState(null, "", current.toString());
-    } catch {
-      // Ignore history errors.
-    }
-  }
-
-  function syncReturnUi() {
-    const host = getReturnHostLabel();
-    const targetLabel = host === "notes.therustiva.com" ? "Notes" : host || "app";
-
-    if (pendingReturnTo) {
-      if (accountSubtitle) {
-        accountSubtitle.textContent =
-          `You're already signed in on Therustiva. Continue to ${targetLabel} or sign out to switch accounts.`;
-      }
-      if (accountContinueBtn) {
-        const continueText = `Continue to ${targetLabel}`;
-        accountContinueBtn.hidden = false;
-        accountContinueBtn.dataset.idleLabel = continueText;
-        const labelEl = accountContinueBtn.querySelector(".auth-btn-label");
-        if (labelEl) labelEl.textContent = continueText;
-      }
-      if (logoutBtn) {
-        const switchText = "Sign out & switch account";
-        logoutBtn.classList.add("auth-btn-secondary");
-        logoutBtn.dataset.idleLabel = switchText;
-        const labelEl = logoutBtn.querySelector(".auth-btn-label");
-        if (labelEl) labelEl.textContent = switchText;
-      }
-    } else {
-      if (accountSubtitle) {
-        accountSubtitle.textContent =
-          "Your session stays signed in on this browser until you sign out.";
-      }
-      if (accountContinueBtn) {
-        accountContinueBtn.hidden = true;
-      }
-      if (logoutBtn) {
-        logoutBtn.classList.remove("auth-btn-secondary");
-        logoutBtn.dataset.idleLabel = "Sign out";
-        const labelEl = logoutBtn.querySelector(".auth-btn-label");
-        if (labelEl) labelEl.textContent = "Sign out";
-      }
-    }
-  }
-
-  async function completeReturnRedirect(user, statusEl) {
-    if (!pendingReturnTo || !user) return false;
-    let ssoResult = null;
-    let ssoError = null;
-    try {
-      ssoResult = await establishSsoSession(user);
-    } catch (err) {
-      ssoError = err;
-      console.warn("[Therustiva SSO] Session cookie sync failed:", err);
-    }
-
-    let sameOrigin = false;
-    try {
-      sameOrigin = new URL(pendingReturnTo).origin === window.location.origin;
-    } catch {
-      sameOrigin = false;
-    }
-
-    if (!sameOrigin && !ssoResult?.ok) {
-      setStatus(
-        statusEl,
-        ssoError
-          ? "Signed in, but could not establish cross-site session. Please try again."
-          : "Signed in, but cross-site SSO could not be verified right now. Please try again.",
-        "error"
-      );
-      return false;
-    }
-
-    window.location.assign(pendingReturnTo);
-    return true;
-  }
-
-  syncReturnUi();
 
   function clearFormState(form, statusEl) {
     form.reset();
@@ -352,16 +243,9 @@ document.addEventListener("DOMContentLoaded", () => {
       authTitle.append(em);
     }
     if (authSubtitle) {
-      const host = getReturnHostLabel();
-      if (pendingReturnTo && host) {
-        authSubtitle.textContent = isRegister
-          ? `Create a Therustiva account to continue to ${host}.`
-          : `Sign in to your Therustiva account to continue to ${host}.`;
-      } else {
-        authSubtitle.textContent = isRegister
-          ? "Choose a unique username and password to get started."
-          : "Access your Therustiva account using your username and password.";
-      }
+      authSubtitle.textContent = isRegister
+        ? "Choose a unique username and password to get started."
+        : "Access your Therustiva account using your username and password.";
     }
 
     setStatus(signinStatus, "", "neutral");
@@ -516,27 +400,15 @@ document.addEventListener("DOMContentLoaded", () => {
   authCloseBtn?.addEventListener("click", () => authDialog.close());
   accountCloseBtn?.addEventListener("click", () => accountDialog.close());
 
-  let suppressClearReturnOnClose = false;
-
   authDialog.addEventListener("close", () => {
     authDialog.returnValue = "";
     clearFormState(signinForm, signinStatus);
     clearFormState(registerForm, registerStatus);
-    if (!suppressClearReturnOnClose && pendingReturnTo) {
-      pendingReturnTo = null;
-      syncReturnUi();
-      clearAuthQueryParams();
-    }
   });
 
   accountDialog.addEventListener("close", () => {
     accountDialog.returnValue = "";
     setStatus(accountStatus, "", "neutral");
-    if (!suppressClearReturnOnClose && !switchingAccountForReturn && pendingReturnTo) {
-      pendingReturnTo = null;
-      syncReturnUi();
-      clearAuthQueryParams();
-    }
   });
 
   [tabSignin, tabRegister].forEach((tab) => {
@@ -608,28 +480,11 @@ document.addEventListener("DOMContentLoaded", () => {
         console.warn("[Therustiva Auth] Profile sync failed after sign-in:", profileErr);
       }
 
-      updateHeaderAuthState(user, currentProfile);
-      if (pendingReturnTo) {
-        const redirected = await completeReturnRedirect(user, signinStatus);
-        if (redirected) return;
-        suppressClearReturnOnClose = true;
-        authDialog.close();
-        suppressClearReturnOnClose = false;
-        syncReturnUi();
-        populateAccountDialog(user, currentProfile);
-        setStatus(
-          accountStatus,
-          signinStatus?.textContent || "Signed in, but could not start your cross-app session. Try Continue below.",
-          "error"
-        );
-        if (!accountDialog.open) accountDialog.showModal();
-        return;
-      }
-
       await establishSsoSession(user).catch((ssoErr) => {
         console.warn("[Therustiva SSO] Session cookie sync skipped:", ssoErr);
       });
 
+      updateHeaderAuthState(user, currentProfile);
       authDialog.close();
     } catch (error) {
       setStatus(signinStatus, friendlyAuthError(error), "error");
@@ -678,50 +533,17 @@ document.addEventListener("DOMContentLoaded", () => {
         console.warn("[Therustiva Auth] Profile creation failed after signup:", profileErr);
       }
 
-      updateHeaderAuthState(user, currentProfile);
-      if (pendingReturnTo) {
-        const redirected = await completeReturnRedirect(user, registerStatus);
-        if (redirected) return;
-        suppressClearReturnOnClose = true;
-        authDialog.close();
-        suppressClearReturnOnClose = false;
-        syncReturnUi();
-        populateAccountDialog(user, currentProfile);
-        setStatus(
-          accountStatus,
-          registerStatus?.textContent || "Account created, but could not start your cross-app session. Try Continue below.",
-          "error"
-        );
-        if (!accountDialog.open) accountDialog.showModal();
-        return;
-      }
-
       await establishSsoSession(user).catch((ssoErr) => {
         console.warn("[Therustiva SSO] Session cookie sync skipped:", ssoErr);
       });
 
+      updateHeaderAuthState(user, currentProfile);
       authDialog.close();
     } catch (error) {
       setStatus(registerStatus, friendlyAuthError(error), "error");
     } finally {
       isSubmitting = false;
       setSubmitBusy(submitBtn, false, idleLabel);
-    }
-  });
-
-  accountContinueBtn?.addEventListener("click", async () => {
-    if (!currentUser || !pendingReturnTo) return;
-    const idleLabel = accountContinueBtn.dataset.idleLabel || "Continue";
-    setStatus(accountStatus, "", "neutral");
-    setSubmitBusy(accountContinueBtn, true, idleLabel);
-    try {
-      const redirected = await completeReturnRedirect(currentUser, accountStatus);
-      if (!redirected) {
-        setSubmitBusy(accountContinueBtn, false, idleLabel);
-      }
-    } catch {
-      setStatus(accountStatus, "Unable to continue right now. Please try again.", "error");
-      setSubmitBusy(accountContinueBtn, false, idleLabel);
     }
   });
 
@@ -748,14 +570,7 @@ document.addEventListener("DOMContentLoaded", () => {
           detail: { user: null, profile: null }
         })
       );
-      if (pendingReturnTo) {
-        switchingAccountForReturn = true;
-        accountDialog.close();
-        switchingAccountForReturn = false;
-        openAuthModal(requestedAuthMode || "signin");
-      } else {
-        accountDialog.close();
-      }
+      accountDialog.close();
     } catch (error) {
       setStatus(accountStatus, friendlyAuthError(error), "error");
     } finally {
@@ -767,8 +582,6 @@ document.addEventListener("DOMContentLoaded", () => {
     onAuthStateChanged(auth, async (user) => {
       currentUser = user;
       if (!user) {
-        await persistenceReady;
-        if (auth.currentUser) return;
         const ssoSignedIn = await attemptCrossSubdomainSso(auth).catch(() => false);
         if (ssoSignedIn) return;
 
@@ -780,10 +593,6 @@ document.addEventListener("DOMContentLoaded", () => {
             detail: { user: null, profile: null }
           })
         );
-        if (!handledInitialAuthQuery && requestedAuthMode) {
-          handledInitialAuthQuery = true;
-          openAuthModal(requestedAuthMode);
-        }
         return;
       }
 
@@ -803,23 +612,10 @@ document.addEventListener("DOMContentLoaded", () => {
         );
       } catch (error) {
         console.warn("[Therustiva Auth] Unable to load Firestore profile:", error);
-      } finally {
-        if (!handledInitialAuthQuery && !isSubmitting && requestedAuthMode) {
-          handledInitialAuthQuery = true;
-          if (pendingReturnTo) {
-            syncReturnUi();
-            populateAccountDialog(user, currentProfile);
-            if (!accountDialog.open) accountDialog.showModal();
-          }
-        }
       }
     });
   } else {
     setActiveSyncUser(null, null);
     updateHeaderAuthState(null, null);
-    if (!handledInitialAuthQuery && requestedAuthMode) {
-      handledInitialAuthQuery = true;
-      openAuthModal(requestedAuthMode);
-    }
   }
 });

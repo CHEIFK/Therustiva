@@ -182,7 +182,10 @@ export function isUntouchedStarterBoard(rawState) {
     n0.title === "Welcome" &&
     n0.color === "ivory" &&
     n0.mode === "accent" &&
-    n0.text.startsWith("Welcome to your infinite whiteboard.");
+    (
+      n0.text.startsWith("Welcome to your infinite whiteboard.") ||
+      n0.text.startsWith("Welcome to your Infinite Board.")
+    );
   const matchesN1 =
     n1.title === "Quick tips" &&
     n1.color === "butter" &&
@@ -388,10 +391,32 @@ export function mergeWhiteboardStates({
 
   const remote = normalizeWhiteboardState(remoteState);
   const anyDirty = Boolean(dirtyFlags.notes || dirtyFlags.drawings || dirtyFlags.board || dirtyFlags.camera);
-  if (!isGuestMigration && !local.hasUserEdits && !anyDirty) {
+  if (!isGuestMigration && !local.hasUserEdits) {
+    if (!anyDirty) {
+      return {
+        merged: remote,
+        needsCloudPush: false,
+        conflictCount: 0
+      };
+    }
+    const useLocalBoardOnly = Boolean(dirtyFlags.board) && local.boardUpdatedAt > remote.boardUpdatedAt;
+    const useLocalCameraOnly = Boolean(dirtyFlags.camera) && local.cameraUpdatedAt > remote.cameraUpdatedAt;
+    const mergedUntouched = normalizeWhiteboardState({
+      initialized: true,
+      notes: remote.notes,
+      drawings: remote.drawings,
+      deletedNotes: remote.deletedNotes,
+      board: useLocalBoardOnly ? local.board : remote.board,
+      camera: useLocalCameraOnly ? local.camera : remote.camera,
+      hasUserEdits: remote.hasUserEdits || useLocalBoardOnly,
+      boardUpdatedAt: Math.max(useLocalBoardOnly ? local.boardUpdatedAt : 0, remote.boardUpdatedAt),
+      cameraUpdatedAt: Math.max(useLocalCameraOnly ? local.cameraUpdatedAt : 0, remote.cameraUpdatedAt),
+      drawingsUpdatedAt: remote.drawingsUpdatedAt,
+      lastSaved: Date.now()
+    });
     return {
-      merged: remote,
-      needsCloudPush: false,
+      merged: mergedUntouched,
+      needsCloudPush: useLocalBoardOnly || useLocalCameraOnly,
       conflictCount: 0
     };
   }
