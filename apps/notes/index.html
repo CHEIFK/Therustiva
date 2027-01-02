@@ -161,6 +161,27 @@
         <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
       </svg>
     </button>
+    <span class="hud-pill-divider" aria-hidden="true"></span>
+    <span id="sync-status-chip" class="sync-status-chip" data-state="local" title="Notes are saved locally in this browser">
+      <span id="sync-status-dot" class="sync-status-dot" aria-hidden="true"></span>
+      <span id="sync-status-text" class="sync-status-text">Saved locally</span>
+    </span>
+    <button
+      id="account-menu-btn"
+      class="account-trigger"
+      type="button"
+      title="Account and sync options"
+      aria-label="Account and sync options"
+      aria-expanded="false"
+      aria-controls="account-popover"
+    >
+      <span class="account-trigger-dot" id="account-trigger-dot" data-state="local" aria-hidden="true"></span>
+      <svg class="account-trigger-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="8" r="4"/>
+        <path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>
+      </svg>
+      <span id="account-trigger-label" class="account-trigger-label">Sign in</span>
+    </button>
   </div>
 
   <!-- Bottom-Center Minimal Dock -->
@@ -237,6 +258,40 @@
     <div class="popover-scroll" id="note-menu-body"></div>
   </aside>
 
+  <!-- Account & Sync Popover -->
+  <aside id="account-popover" class="popover account-popover" aria-label="Account and cloud sync">
+    <div class="menu-header">
+      <div class="account-pop-identity">
+        <h2 class="menu-title" id="account-pop-title">Local whiteboard</h2>
+        <span class="account-pop-sub" id="account-pop-sub">Saved locally on this device</span>
+      </div>
+      <span class="account-sync-badge" id="account-pop-badge" data-state="local">Local</span>
+    </div>
+    <div class="account-pop-body">
+      <p class="account-pop-note" id="account-pop-note" role="status" aria-live="polite">
+        Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.
+      </p>
+      <div class="account-pop-actions" id="account-pop-guest-actions">
+        <button type="button" class="account-action-btn is-primary" id="account-signin-btn">
+          <span>Sign in</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button type="button" class="account-action-btn" id="account-register-btn">
+          <span>Create account</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </div>
+      <div class="account-pop-actions" id="account-pop-user-actions" hidden>
+        <button type="button" class="account-action-btn" id="account-sync-now-btn">
+          <span>Sync now</span>
+        </button>
+        <button type="button" class="account-action-btn is-danger" id="account-signout-btn">
+          <span>Sign out</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
   <!-- Toast -->
   <div id="toast" role="status" aria-live="polite">
     <span id="toast-msg"></span>
@@ -247,5 +302,6 @@
   <input id="import-input" type="file" accept="application/json,.json">
 
 <script src="script.js"></script>
+<script type="module" src="notes-cloud.js"></script>
 </body>
 </html>

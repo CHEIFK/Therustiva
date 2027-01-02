@@ -11,12 +11,15 @@
 
 /auth/*
   X-Robots-Tag: noindex, nofollow
+  Access-Control-Allow-Origin: *
 
 /sync/*
   X-Robots-Tag: noindex, nofollow
+  Access-Control-Allow-Origin: *
 
 /shared/*
   X-Robots-Tag: noindex, nofollow
+  Access-Control-Allow-Origin: *
 
 /README.md
   X-Robots-Tag: noindex, nofollow

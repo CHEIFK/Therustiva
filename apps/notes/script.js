@@ -5,6 +5,8 @@
      Constants: Curated Classic Palettes, Surfaces, Offline Fonts
      ------------------------------------------------------------- */
   const STORAGE_KEY = 'whiteboard_note_v1';
+  const SCOPE_KEY_PREFIX = 'therustiva:v1:';
+  const SESSION_HINT_KEY = `${SCOPE_KEY_PREFIX}notes_has_session_hint`;
   const MIN_ZOOM = 0.2;
   const MAX_ZOOM = 3.0;
   const GRID_STEP = 28;
@@ -112,6 +114,7 @@
     initialized: true,
     notes: [],
     drawings: [],
+    deletedNotes: {},
     board: {
       surface: 'warm',
       grid: 'dots',
@@ -122,10 +125,29 @@
       defaultMode: 'plain'
     },
     camera: { x: 0, y: 0, zoom: 1 },
+    hasUserEdits: false,
+    boardUpdatedAt: 0,
+    cameraUpdatedAt: 0,
+    drawingsUpdatedAt: 0,
     lastSaved: Date.now()
   });
 
   let state = defaultState();
+  let activeScope = 'guest';
+  let dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
+  let lastChangedCategory = 'notes';
+  let isAccountPopoverOpen = false;
+  let cloudStatus = {
+    authenticated: false,
+    username: '',
+    state: 'local',
+    label: 'Saved locally',
+    detail: 'Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.',
+    lastSyncedAt: 0
+  };
+  let externalAuthBridge = null;
+  const localChangeListeners = new Set();
+  const renderedNoteSigs = new Map();
   let selectedNoteId = null;
   let openNoteMenuId = null;
   let isBoardMenuOpen = false;
@@ -196,6 +218,23 @@
   const toastMsg = document.getElementById('toast-msg');
   const toastAction = document.getElementById('toast-action');
   const importInput = document.getElementById('import-input');
+  const brandCenterEl = document.getElementById('brand-center');
+  const syncStatusChip = document.getElementById('sync-status-chip');
+  const syncStatusText = document.getElementById('sync-status-text');
+  const accountMenuBtn = document.getElementById('account-menu-btn');
+  const accountTriggerDot = document.getElementById('account-trigger-dot');
+  const accountTriggerLabel = document.getElementById('account-trigger-label');
+  const accountPopover = document.getElementById('account-popover');
+  const accountPopTitle = document.getElementById('account-pop-title');
+  const accountPopSub = document.getElementById('account-pop-sub');
+  const accountPopBadge = document.getElementById('account-pop-badge');
+  const accountPopNote = document.getElementById('account-pop-note');
+  const accountPopGuestActions = document.getElementById('account-pop-guest-actions');
+  const accountPopUserActions = document.getElementById('account-pop-user-actions');
+  const accountSigninBtn = document.getElementById('account-signin-btn');
+  const accountRegisterBtn = document.getElementById('account-register-btn');
+  const accountSyncNowBtn = document.getElementById('account-sync-now-btn');
+  const accountSignoutBtn = document.getElementById('account-signout-btn');
 
   const uid = () => 'n_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
   const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -222,66 +261,310 @@
   }
 
   /* -------------------------------------------------------------
-     Offline Storage (localStorage) — Reliable & Instant
+     Scoped Offline Storage (Guest + Per-UID) & Sync Hooks
      ------------------------------------------------------------- */
   let saveTimer = null;
+
+  function scopeAreaKey(scope, area) {
+    const safeScope = typeof scope === 'string' && scope.trim() ? scope.trim() : 'guest';
+    return `${SCOPE_KEY_PREFIX}${safeScope}:${area}`;
+  }
+
+  function safeReadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function safeWriteJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return localStorage.getItem(key) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  function safeRemoveKey(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore restricted storage errors.
+    }
+  }
+
+  function readDirtyFlags(scope) {
+    const raw = safeReadJson(scopeAreaKey(scope, 'whiteboard_dirty'), null);
+    if (!raw || typeof raw !== 'object') {
+      return { notes: false, drawings: false, board: false, camera: false };
+    }
+    return {
+      notes: Boolean(raw.notes),
+      drawings: Boolean(raw.drawings),
+      board: Boolean(raw.board),
+      camera: Boolean(raw.camera)
+    };
+  }
+
+  function writeDirtyFlags(scope, flags) {
+    safeWriteJson(scopeAreaKey(scope, 'whiteboard_dirty'), {
+      notes: Boolean(flags?.notes),
+      drawings: Boolean(flags?.drawings),
+      board: Boolean(flags?.board),
+      camera: Boolean(flags?.camera)
+    });
+  }
+
+  function isUntouchedStarter(parsed) {
+    if (!parsed || typeof parsed !== 'object') return true;
+    if (parsed.hasUserEdits === true) return false;
+    if (Array.isArray(parsed.drawings) && parsed.drawings.length > 0) return false;
+    if (parsed.deletedNotes && Object.keys(parsed.deletedNotes).length > 0) return false;
+    const b = parsed.board || {};
+    const defB = defaultState().board;
+    if (
+      (b.surface && b.surface !== defB.surface) ||
+      (b.grid && b.grid !== defB.grid) ||
+      Boolean(b.snap) !== defB.snap ||
+      (b.defaultColor && b.defaultColor !== defB.defaultColor) ||
+      (b.defaultFont && b.defaultFont !== defB.defaultFont) ||
+      (b.defaultFontSize && b.defaultFontSize !== defB.defaultFontSize) ||
+      (b.defaultMode && b.defaultMode !== defB.defaultMode)
+    ) {
+      return false;
+    }
+    if (!Array.isArray(parsed.notes) || parsed.notes.length !== 3) return false;
+    const [n0, n1, n2] = parsed.notes;
+    return (
+      n0?.title === 'Welcome' &&
+      n0?.color === 'ivory' &&
+      n0?.mode === 'accent' &&
+      String(n0?.text || '').startsWith('Welcome to your infinite whiteboard.') &&
+      n1?.title === 'Quick tips' &&
+      n1?.color === 'butter' &&
+      n1?.mode === 'checklist' &&
+      Array.isArray(n1?.items) && n1.items.length === 5 &&
+      n2?.title === '' &&
+      n2?.color === 'sage' &&
+      n2?.mode === 'lined' &&
+      String(n2?.text || '').startsWith('N      New note')
+    );
+  }
+
+  function normalizeLoadedState(parsed) {
+    const base = defaultState();
+    const deletedNotes = {};
+    if (parsed.deletedNotes && typeof parsed.deletedNotes === 'object' && !Array.isArray(parsed.deletedNotes)) {
+      for (const [k, v] of Object.entries(parsed.deletedNotes)) {
+        if (typeof k === 'string' && k && Number.isFinite(Number(v)) && Number(v) >= 0) {
+          deletedNotes[k] = Math.floor(Number(v));
+        }
+      }
+    }
+    const normalized = {
+      initialized: true,
+      notes: Array.isArray(parsed.notes) ? parsed.notes.map(normalizeNote) : [],
+      drawings: Array.isArray(parsed.drawings)
+        ? parsed.drawings.filter(d => d && typeof d.d === 'string').slice(0, 20000)
+        : [],
+      deletedNotes,
+      board: Object.assign(base.board, parsed.board || {}),
+      camera: Object.assign(base.camera, parsed.camera || {}),
+      hasUserEdits: parsed.hasUserEdits === true || !isUntouchedStarter(parsed),
+      boardUpdatedAt: Number.isFinite(Number(parsed.boardUpdatedAt)) ? Number(parsed.boardUpdatedAt) : 0,
+      cameraUpdatedAt: Number.isFinite(Number(parsed.cameraUpdatedAt)) ? Number(parsed.cameraUpdatedAt) : 0,
+      drawingsUpdatedAt: Number.isFinite(Number(parsed.drawingsUpdatedAt)) ? Number(parsed.drawingsUpdatedAt) : 0,
+      lastSaved: parsed.lastSaved || Date.now()
+    };
+    normalized.camera.zoom = clamp(Number(normalized.camera.zoom) || 1, MIN_ZOOM, MAX_ZOOM);
+    if (!Number.isFinite(normalized.camera.x)) normalized.camera.x = 0;
+    if (!Number.isFinite(normalized.camera.y)) normalized.camera.y = 0;
+    return normalized;
+  }
+
+  function markChanged(category = 'notes', { edited = true } = {}) {
+    const now = Date.now();
+    if (category && Object.prototype.hasOwnProperty.call(dirtyFlags, category)) {
+      dirtyFlags[category] = true;
+    }
+    if (category === 'camera' && !dirtyFlags.notes && !dirtyFlags.drawings && !dirtyFlags.board) {
+      lastChangedCategory = 'camera';
+    } else if (category) {
+      lastChangedCategory = category;
+    }
+    if (category === 'board') state.boardUpdatedAt = now;
+    if (category === 'camera') state.cameraUpdatedAt = now;
+    if (category === 'drawings') state.drawingsUpdatedAt = now;
+    if (edited) state.hasUserEdits = true;
+  }
+
+  function notifyLocalChange(phase, category) {
+    for (const listener of localChangeListeners) {
+      try {
+        listener({ phase, category, scope: activeScope, state, dirtyFlags: { ...dirtyFlags } });
+      } catch (err) {
+        console.warn('[Therustiva Notes] Sync listener error:', err);
+      }
+    }
+  }
+
+  function renderAccountUi() {
+    const statusState = cloudStatus.state || (cloudStatus.authenticated ? 'saved' : 'local');
+    const isAuth = Boolean(cloudStatus.authenticated && cloudStatus.username);
+    const chipLabel = cloudStatus.label || (isAuth ? 'Saved' : 'Saved locally');
+
+    if (saveDot) {
+      saveDot.dataset.state = statusState;
+      saveDot.title = cloudStatus.detail || chipLabel;
+    }
+    if (brandCenterEl) {
+      brandCenterEl.title = isAuth
+        ? `Signed in as @${cloudStatus.username} · ${chipLabel}`
+        : 'Saved locally in this browser';
+    }
+    if (syncStatusChip) syncStatusChip.dataset.state = statusState;
+    if (syncStatusText) syncStatusText.textContent = chipLabel;
+    if (syncStatusChip) syncStatusChip.title = cloudStatus.detail || chipLabel;
+
+    if (accountTriggerDot) accountTriggerDot.dataset.state = statusState;
+    if (accountMenuBtn) {
+      accountMenuBtn.classList.toggle('is-authenticated', isAuth);
+      accountMenuBtn.setAttribute(
+        'aria-label',
+        isAuth ? `Account @${cloudStatus.username}, ${chipLabel}` : `Account menu, ${chipLabel}`
+      );
+      accountMenuBtn.title = isAuth ? `@${cloudStatus.username} · ${chipLabel}` : 'Saved locally · Sign in or create account';
+    }
+    if (accountTriggerLabel) {
+      accountTriggerLabel.textContent = isAuth ? `@${cloudStatus.username}` : 'Sign in';
+    }
+
+    if (accountPopTitle) {
+      accountPopTitle.textContent = isAuth ? `@${cloudStatus.username}` : 'Local whiteboard';
+    }
+    if (accountPopSub) {
+      if (isAuth) {
+        accountPopSub.textContent = cloudStatus.lastSyncedAt
+          ? `Last synced ${formatRelativeTime(cloudStatus.lastSyncedAt)}`
+          : 'Therustiva cloud sync';
+      } else {
+        accountPopSub.textContent = navigator.onLine === false
+          ? 'Offline · Saved on this device'
+          : 'Saved locally on this device';
+      }
+    }
+    if (accountPopBadge) {
+      accountPopBadge.dataset.state = statusState;
+      const badgeMap = {
+        local: 'Local',
+        saved: 'Synced',
+        saving: 'Saving',
+        syncing: 'Syncing',
+        offline: 'Offline',
+        error: 'Attention'
+      };
+      accountPopBadge.textContent = badgeMap[statusState] || 'Local';
+    }
+    if (accountPopNote) {
+      accountPopNote.textContent = cloudStatus.detail || (
+        isAuth
+          ? 'Your whiteboard syncs automatically across devices.'
+          : 'Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.'
+      );
+    }
+    if (accountPopGuestActions) accountPopGuestActions.hidden = isAuth;
+    if (accountPopUserActions) accountPopUserActions.hidden = !isAuth;
+    if (accountSyncNowBtn) {
+      accountSyncNowBtn.disabled = statusState === 'syncing' || navigator.onLine === false;
+    }
+  }
 
   function updateSaveStatus(saving) {
     if (saving) {
       saveDot.classList.add('is-saving');
       menuStatusText.textContent = 'Saving…';
+      if (cloudStatus.authenticated && cloudStatus.state !== 'offline') {
+        cloudStatus = {
+          ...cloudStatus,
+          state: navigator.onLine === false ? 'offline' : 'saving',
+          label: navigator.onLine === false ? 'Offline' : 'Saving…'
+        };
+        renderAccountUi();
+      }
     } else {
       saveDot.classList.remove('is-saving');
       const count = state.notes.length;
       const t = formatRelativeTime(state.lastSaved);
-      menuStatusText.textContent = `${count} note${count === 1 ? '' : 's'} · Saved ${t}`;
-      saveDot.title = `Saved offline at ${t}`;
+      if (cloudStatus.authenticated) {
+        menuStatusText.textContent = `${count} note${count === 1 ? '' : 's'} · ${cloudStatus.label || `Saved ${t}`}`;
+      } else {
+        menuStatusText.textContent = `${count} note${count === 1 ? '' : 's'} · Saved locally ${t}`;
+      }
+      renderAccountUi();
     }
   }
 
-  function persistNow() {
+  function persistNow({ fromRemote = false, triggerCloud = true } = {}) {
     clearTimeout(saveTimer);
     saveTimer = null;
     state.lastSaved = Date.now();
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      updateSaveStatus(false);
-    } catch (err) {
+    const targetKey = scopeAreaKey(activeScope, 'whiteboard_v1');
+    const saved = safeWriteJson(targetKey, state);
+    if (!saved) {
       menuStatusText.textContent = 'Storage full';
       showToast('Offline storage is full. Export a JSON backup to free space.');
+      return false;
     }
+    writeDirtyFlags(activeScope, dirtyFlags);
+    updateSaveStatus(false);
+    const persistedCategory = lastChangedCategory;
+    lastChangedCategory = 'notes';
+    if (!fromRemote && triggerCloud) {
+      notifyLocalChange('persisted', persistedCategory);
+    }
+    return true;
   }
 
-  function scheduleSave(delay = 160) {
+  function scheduleSave(delay = 160, category = 'notes', opts = {}) {
+    markChanged(category, opts);
     updateSaveStatus(true);
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(persistNow, delay);
+    saveTimer = setTimeout(() => persistNow(), delay);
+    notifyLocalChange('scheduled', category);
   }
 
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.notes)) {
-          const base = defaultState();
-          state = {
-            initialized: true,
-            notes: parsed.notes.map(normalizeNote),
-            drawings: Array.isArray(parsed.drawings) ? parsed.drawings.filter(d => d && typeof d.d === 'string').slice(0, 5000) : [],
-            board: Object.assign(base.board, parsed.board || {}),
-            camera: Object.assign(base.camera, parsed.camera || {}),
-            lastSaved: parsed.lastSaved || Date.now()
-          };
-          state.camera.zoom = clamp(Number(state.camera.zoom) || 1, MIN_ZOOM, MAX_ZOOM);
-          return;
-        }
-      }
-    } catch (e) {
-      // Fallback to fresh classic starter board
+  function loadState(scope = activeScope) {
+    activeScope = scope || 'guest';
+    const scopedKey = scopeAreaKey(activeScope, 'whiteboard_v1');
+    const parsedScoped = safeReadJson(scopedKey, null);
+    if (parsedScoped && typeof parsedScoped === 'object' && Array.isArray(parsedScoped.notes)) {
+      state = normalizeLoadedState(parsedScoped);
+      dirtyFlags = readDirtyFlags(activeScope);
+      return;
     }
-    seedStarterNotes();
-    persistNow();
+
+    if (activeScope === 'guest') {
+      const legacyParsed = safeReadJson(LEGACY_STORAGE_KEY, null);
+      if (legacyParsed && typeof legacyParsed === 'object' && Array.isArray(legacyParsed.notes)) {
+        state = normalizeLoadedState(legacyParsed);
+        dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
+        // Preserve legacy guest data into scoped guest storage without deleting legacy key prematurely.
+        safeWriteJson(scopedKey, state);
+        return;
+      }
+      seedStarterNotes();
+      dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
+      return;
+    }
+
+    state = defaultState();
+    state.camera = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), zoom: 1 };
+    dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
   }
 
   function normalizeNote(n) {
@@ -367,7 +650,11 @@
      Undo / Redo History
      ------------------------------------------------------------- */
   function snapshotNotes() {
-    return JSON.stringify({ notes: state.notes, drawings: state.drawings || [] });
+    return JSON.stringify({
+      notes: state.notes,
+      drawings: state.drawings || [],
+      deletedNotes: state.deletedNotes || {}
+    });
   }
 
   function pushUndo(prevSnapshot) {
@@ -385,6 +672,11 @@
     const previous = JSON.parse(undoStack.pop());
     state.notes = (Array.isArray(previous) ? previous : previous.notes || []).map(normalizeNote);
     state.drawings = Array.isArray(previous) ? (state.drawings || []) : (previous.drawings || []);
+    if (!Array.isArray(previous) && previous.deletedNotes) {
+      state.deletedNotes = previous.deletedNotes;
+    }
+    markChanged('notes');
+    markChanged('drawings');
     renderDrawings();
     closeNoteMenu();
     syncAllNotesDOM();
@@ -399,6 +691,11 @@
     const next = JSON.parse(redoStack.pop());
     state.notes = (Array.isArray(next) ? next : next.notes || []).map(normalizeNote);
     state.drawings = Array.isArray(next) ? (state.drawings || []) : (next.drawings || []);
+    if (!Array.isArray(next) && next.deletedNotes) {
+      state.deletedNotes = next.deletedNotes;
+    }
+    markChanged('notes');
+    markChanged('drawings');
     renderDrawings();
     closeNoteMenu();
     syncAllNotesDOM();
@@ -516,7 +813,7 @@
     state.camera.y = sy - (sy - state.camera.y) * ratio;
     state.camera.zoom = newZoom;
     updateCameraTransform();
-    scheduleSave(260);
+    scheduleSave(260, 'camera', { edited: false });
   }
 
   function animateCameraTo(targetX, targetY, targetZoom, duration = 360) {
@@ -621,7 +918,7 @@
       updateCameraTransform();
       if (t >= 1) {
         camAnim = null;
-        scheduleSave(200);
+        scheduleSave(200, 'camera', { edited: false });
       } else {
         keepRunning = true;
       }
@@ -736,6 +1033,18 @@
     if (burger) burger.classList.toggle('is-open', openNoteMenuId === n.id);
   }
 
+  function getNoteRenderSignature(n) {
+    return JSON.stringify([
+      n.w, n.h, n.z, n.title, n.showTitle, n.text, n.mode,
+      n.items, n.color, n.font, n.fontSize,
+      n.bold, n.italic, n.underline, n.align, n.pinned
+    ]);
+  }
+
+  function refreshNoteSignature(n) {
+    renderedNoteSigs.set(n.id, getNoteRenderSignature(n));
+  }
+
   function renderNoteHeader(el, n) {
     const header = el.querySelector('.note-header');
     header.innerHTML = '';
@@ -763,6 +1072,7 @@
       titleInput.addEventListener('input', () => {
         n.title = titleInput.value;
         n.updatedAt = Date.now();
+        refreshNoteSignature(n);
         scheduleSave();
       });
       titleInput.addEventListener('keydown', e => {
@@ -839,6 +1149,7 @@
           item.text = inp.value;
           n.updatedAt = Date.now();
           autoFit();
+          refreshNoteSignature(n);
           scheduleSave();
         });
         inp.addEventListener('keydown', e => {
@@ -919,6 +1230,7 @@
       ta.addEventListener('input', () => {
         n.text = ta.value;
         n.updatedAt = Date.now();
+        refreshNoteSignature(n);
         scheduleSave();
       });
       ta.addEventListener('keydown', e => {
@@ -1042,6 +1354,7 @@
       if (activeResize.changed) {
         pushUndo(activeResize.prevSnapshot);
         n.updatedAt = Date.now();
+        markChanged('notes');
         persistNow();
       }
       activeResize = null;
@@ -1062,25 +1375,58 @@
     return el;
   }
 
-  function syncAllNotesDOM() {
+  function syncAllNotesDOM({ preserveFocused = false } = {}) {
     const aliveIds = new Set(state.notes.map(n => n.id));
     for (const [id, el] of noteEls.entries()) {
       if (!aliveIds.has(id)) {
         el.remove();
         noteEls.delete(id);
         physicsMap.delete(id);
+        renderedNoteSigs.delete(id);
       }
     }
+    const activeEl = preserveFocused ? document.activeElement : null;
+    const focusedNoteEl = activeEl && activeEl.closest ? activeEl.closest('.note') : null;
+    const focusedNoteId = focusedNoteEl ? focusedNoteEl.dataset.id : null;
+
     for (const n of state.notes) {
+      const nextSig = getNoteRenderSignature(n);
       let el = noteEls.get(n.id);
       if (!el) {
         el = createNoteElement(n, false);
         notesLayer.appendChild(el);
         noteEls.set(n.id, el);
+        renderedNoteSigs.set(n.id, nextSig);
       } else {
         applyNoteStyles(el, n);
-        renderNoteHeader(el, n);
-        renderNoteBody(el, n);
+        if (renderedNoteSigs.get(n.id) !== nextSig) {
+          if (preserveFocused && focusedNoteId === n.id) {
+            const wasTitle = activeEl.classList.contains('note-title');
+            const wasText = activeEl.classList.contains('note-text');
+            const selStart = typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+            const selEnd = typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+            renderNoteHeader(el, n);
+            renderNoteBody(el, n);
+            const restored = wasTitle
+              ? el.querySelector('.note-title')
+              : wasText
+                ? el.querySelector('.note-text')
+                : null;
+            if (restored) {
+              restored.focus();
+              if (selStart !== null && selEnd !== null && typeof restored.setSelectionRange === 'function') {
+                const maxLen = restored.value.length;
+                restored.setSelectionRange(Math.min(selStart, maxLen), Math.min(selEnd, maxLen));
+              }
+            }
+          } else {
+            renderNoteHeader(el, n);
+            renderNoteBody(el, n);
+          }
+          renderedNoteSigs.set(n.id, nextSig);
+        }
+        const dateEl = el.querySelector('.note-date');
+        if (dateEl) dateEl.textContent = formatDateShort(n.updatedAt);
       }
     }
     updateEmptyHint();
@@ -1104,7 +1450,10 @@
     n.z = top + 1;
     const el = noteEls.get(id);
     if (el) el.style.zIndex = String(n.z);
-    if (record) persistNow();
+    if (record) {
+      markChanged('notes');
+      persistNow();
+    }
   }
 
   function sendNoteToBack(id) {
@@ -1121,6 +1470,7 @@
       const el = noteEls.get(x.id);
       if (el) el.style.zIndex = String(x.z);
     });
+    markChanged('notes');
     persistNow();
   }
 
@@ -1150,11 +1500,14 @@
       updatedAt: Date.now()
     });
     state.notes.push(note);
+    if (state.deletedNotes) delete state.deletedNotes[note.id];
     const el = createNoteElement(note, true);
     notesLayer.appendChild(el);
     noteEls.set(note.id, el);
+    renderedNoteSigs.set(note.id, getNoteRenderSignature(note));
     selectNote(note.id);
     updateEmptyHint();
+    markChanged('notes');
     persistNow();
 
     setTimeout(() => {
@@ -1186,11 +1539,14 @@
       updatedAt: Date.now()
     });
     state.notes.push(copy);
+    if (state.deletedNotes) delete state.deletedNotes[copy.id];
     const el = createNoteElement(copy, true);
     notesLayer.appendChild(el);
     noteEls.set(copy.id, el);
+    renderedNoteSigs.set(copy.id, getNoteRenderSignature(copy));
     selectNote(copy.id);
     closeNoteMenu();
+    markChanged('notes');
     persistNow();
     showToast('Note duplicated');
   }
@@ -1205,7 +1561,10 @@
 
     const el = noteEls.get(id);
     state.notes = state.notes.filter(x => x.id !== id);
+    if (!state.deletedNotes) state.deletedNotes = {};
+    state.deletedNotes[id] = Date.now();
     updateEmptyHint();
+    markChanged('notes');
     persistNow();
 
     if (el) {
@@ -1239,7 +1598,9 @@
       applyNoteStyles(el, n);
       renderNoteHeader(el, n);
       renderNoteBody(el, n);
+      renderedNoteSigs.set(n.id, getNoteRenderSignature(n));
     }
+    markChanged('notes');
     persistNow();
     renderNoteMenu(n.id);
   }
@@ -1292,6 +1653,7 @@
       });
       yCursor += rowH + gap;
     }
+    markChanged('notes');
     persistNow();
     setTimeout(fitAllNotes, 220);
     showToast('Notes tidied');
@@ -1350,6 +1712,7 @@
       n.updatedAt = Date.now();
       pushUndo(prevSnapshot);
       ensurePhysicsLoop();
+      markChanged('notes');
       persistNow();
     } else if (n) {
       const p = getPhysics(n);
@@ -1389,7 +1752,7 @@
     if (changed) {
       state.drawings = kept;
       renderDrawings();
-      scheduleSave(80);
+      scheduleSave(80, 'drawings');
     }
   }
 
@@ -1465,7 +1828,7 @@
     const { element, pointerId, startX, startY, moved, startWorld, ...stroke } = strokeState;
     if (!state.drawings) state.drawings = [];
     state.drawings.push(stroke);
-    scheduleSave(80);
+    scheduleSave(80, 'drawings');
   }
   window.addEventListener('pointerup', finishStroke);
   window.addEventListener('pointercancel', finishStroke);
@@ -1544,7 +1907,7 @@
       activePan = null;
       viewport.classList.remove('is-panning');
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
-      scheduleSave(280);
+      scheduleSave(280, 'camera', { edited: false });
     }
   }
 
@@ -1565,7 +1928,6 @@
     const wheelDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
     const factor = Math.exp(-wheelDelta * 0.0022);
     zoomAt(factor, e.clientX, e.clientY);
-    scheduleSave(300);
   }, { passive: false });
 
   /* -------------------------------------------------------------
@@ -1642,6 +2004,8 @@
         n.updatedAt = Date.now();
         const el = noteEls.get(n.id);
         if (el) applyNoteStyles(el, n);
+        refreshNoteSignature(n);
+        markChanged('notes');
         persistNow();
         renderNoteMenu(id);
       });
@@ -1685,6 +2049,8 @@
         n.updatedAt = Date.now();
         const el = noteEls.get(n.id);
         if (el) applyNoteStyles(el, n);
+        refreshNoteSignature(n);
+        markChanged('notes');
         persistNow();
         renderNoteMenu(id);
       });
@@ -1714,6 +2080,8 @@
         n.updatedAt = Date.now();
         const el = noteEls.get(n.id);
         if (el) applyNoteStyles(el, n);
+        refreshNoteSignature(n);
+        markChanged('notes');
         persistNow();
         renderNoteMenu(id);
       });
@@ -1740,6 +2108,8 @@
         n.updatedAt = Date.now();
         const el = noteEls.get(n.id);
         if (el) applyNoteStyles(el, n);
+        refreshNoteSignature(n);
+        markChanged('notes');
         persistNow();
         renderNoteMenu(id);
       });
@@ -1770,6 +2140,8 @@
       n.updatedAt = Date.now();
       const el = noteEls.get(n.id);
       if (el) renderNoteHeader(el, n);
+      refreshNoteSignature(n);
+      markChanged('notes');
       persistNow();
       renderNoteMenu(id);
     });
@@ -1777,8 +2149,11 @@
     addItem(ICONS.pinMenu, n.pinned ? 'Unpin note' : 'Pin in place', { toggle: true, on: n.pinned }, () => {
       pushUndo();
       n.pinned = !n.pinned;
+      n.updatedAt = Date.now();
       const el = noteEls.get(n.id);
       if (el) applyNoteStyles(el, n);
+      refreshNoteSignature(n);
+      markChanged('notes');
       persistNow();
       renderNoteMenu(id);
       showToast(n.pinned ? 'Note pinned' : 'Note unpinned');
@@ -1802,6 +2177,7 @@
       return;
     }
     closeNoteMenu();
+    closeAccountPopover();
     isBoardMenuOpen = true;
     confirmClearBoard = false;
     boardBurgerBtn.classList.add('is-open');
@@ -1890,6 +2266,7 @@
       btn.addEventListener('click', () => {
         state.board.surface = s.id;
         applyBoardAppearance();
+        markChanged('board');
         persistNow();
         renderBoardMenu();
       });
@@ -1907,6 +2284,7 @@
       btn.addEventListener('click', () => {
         state.board.grid = g.id;
         applyBoardAppearance();
+        markChanged('board');
         persistNow();
         renderBoardMenu();
       });
@@ -1930,6 +2308,7 @@
       pushUndo();
       state.notes.forEach(n => { n.color = state.board.defaultColor; n.updatedAt = Date.now(); });
       syncAllNotesDOM();
+      markChanged('notes');
       persistNow();
       showToast('Updated all note colors');
     });
@@ -1946,6 +2325,7 @@
       btn.title = `${c.name} (default for new notes)`;
       btn.addEventListener('click', () => {
         state.board.defaultColor = c.id;
+        markChanged('board');
         persistNow();
         renderBoardMenu();
       });
@@ -1976,6 +2356,8 @@
         state.board.defaultFont = f.id;
         state.notes.forEach(note => { note.font = f.id; note.updatedAt = Date.now(); });
         syncAllNotesDOM();
+        markChanged('board');
+        markChanged('notes');
         persistNow();
         renderBoardMenu();
       });
@@ -2002,6 +2384,7 @@
 
     addAction(ICONS.grid, 'Snap to grid', { toggle: true, on: state.board.snap }, () => {
       state.board.snap = !state.board.snap;
+      markChanged('board');
       persistNow();
       renderBoardMenu();
     });
@@ -2044,12 +2427,17 @@
       yes.textContent = 'Clear';
       yes.addEventListener('click', () => {
         pushUndo();
+        const delTs = Date.now();
+        if (!state.deletedNotes) state.deletedNotes = {};
+        state.notes.forEach(n => { state.deletedNotes[n.id] = delTs; });
         state.notes = [];
         state.drawings = [];
         selectedNoteId = null;
         confirmClearBoard = false;
         syncAllNotesDOM();
         renderDrawings();
+        markChanged('notes');
+        markChanged('drawings');
         persistNow();
         closeBoardMenu();
         showToast('Board cleared', 'Undo', () => undo());
@@ -2083,6 +2471,58 @@
       </div>
     `;
     boardMenuBody.appendChild(kbdSec);
+
+    // 8. Account & Sync Summary
+    const accSec = document.createElement('div');
+    accSec.className = 'menu-section';
+    accSec.innerHTML = `<div class="section-label"><span>Account</span><span>${escapeHtml(cloudStatus.label || 'Saved locally')}</span></div>`;
+    const accCard = document.createElement('div');
+    accCard.className = 'board-account-card';
+    const accTop = document.createElement('div');
+    accTop.className = 'board-account-top';
+    const accName = document.createElement('span');
+    accName.className = 'board-account-name';
+    accName.textContent = cloudStatus.authenticated && cloudStatus.username
+      ? `@${cloudStatus.username}`
+      : 'Local mode (not signed in)';
+    accTop.appendChild(accName);
+    accCard.appendChild(accTop);
+
+    const accBtns = document.createElement('div');
+    accBtns.className = 'board-account-btns';
+    if (cloudStatus.authenticated) {
+      const signoutBtn = document.createElement('button');
+      signoutBtn.type = 'button';
+      signoutBtn.className = 'board-account-btn is-danger';
+      signoutBtn.textContent = 'Sign out';
+      signoutBtn.addEventListener('click', () => {
+        closeBoardMenu();
+        handleSignOutRequest();
+      });
+      accBtns.appendChild(signoutBtn);
+    } else {
+      const signinBtn = document.createElement('button');
+      signinBtn.type = 'button';
+      signinBtn.className = 'board-account-btn is-primary';
+      signinBtn.textContent = 'Sign in';
+      signinBtn.addEventListener('click', () => {
+        closeBoardMenu();
+        handleAuthRedirect('signin');
+      });
+      const regBtn = document.createElement('button');
+      regBtn.type = 'button';
+      regBtn.className = 'board-account-btn';
+      regBtn.textContent = 'Create account';
+      regBtn.addEventListener('click', () => {
+        closeBoardMenu();
+        handleAuthRedirect('register');
+      });
+      accBtns.appendChild(signinBtn);
+      accBtns.appendChild(regBtn);
+    }
+    accCard.appendChild(accBtns);
+    accSec.appendChild(accCard);
+    boardMenuBody.appendChild(accSec);
   }
 
   function escapeHtml(s) {
@@ -2108,7 +2548,7 @@
   }
 
   function exportJSON() {
-    persistNow();
+    if (saveTimer) persistNow({ triggerCloud: false });
     const date = new Date().toISOString().slice(0, 10);
     triggerDownload(`whiteboard-backup-${date}.json`, JSON.stringify(state, null, 2), 'application/json');
     showToast('Backup exported');
@@ -2143,15 +2583,26 @@
         if (!parsed || !Array.isArray(parsed.notes)) throw new Error('Invalid');
         pushUndo();
         const base = defaultState();
-        state = {
+        state = normalizeLoadedState({
           initialized: true,
-          notes: parsed.notes.map(normalizeNote),
+          notes: parsed.notes,
+          drawings: Array.isArray(parsed.drawings) ? parsed.drawings : [],
+          deletedNotes: parsed.deletedNotes || {},
           board: Object.assign(base.board, parsed.board || {}),
           camera: Object.assign(base.camera, parsed.camera || {}),
+          hasUserEdits: true,
+          boardUpdatedAt: Date.now(),
+          cameraUpdatedAt: Date.now(),
+          drawingsUpdatedAt: Date.now(),
           lastSaved: Date.now()
-        };
+        });
         applyBoardAppearance();
         syncAllNotesDOM();
+        renderDrawings();
+        markChanged('notes');
+        markChanged('drawings');
+        markChanged('board');
+        markChanged('camera');
         persistNow();
         fitAllNotes();
         showToast(`Imported ${state.notes.length} notes`);
@@ -2196,9 +2647,86 @@
   clearDrawingsBtn.addEventListener('click', e => {
     e.preventDefault(); e.stopPropagation();
     if (!state.drawings || !state.drawings.length) return;
+    pushUndo();
     state.drawings = [];
     renderDrawings();
-    scheduleSave(80);
+    scheduleSave(80, 'drawings');
+  });
+
+  function buildAuthBrokerRedirectUrl(mode) {
+    const brokerOrigin = window.location.pathname.startsWith('/apps/notes')
+      ? window.location.origin
+      : 'https://therustiva.com';
+    const target = new URL('/', brokerOrigin);
+    target.searchParams.set('auth', mode === 'register' ? 'register' : 'signin');
+    target.searchParams.set('returnTo', window.location.href);
+    return target.toString();
+  }
+
+  function handleAuthRedirect(mode) {
+    if (saveTimer) persistNow({ triggerCloud: false });
+    if (externalAuthBridge && typeof externalAuthBridge.redirectToAuth === 'function') {
+      externalAuthBridge.redirectToAuth(mode);
+      return;
+    }
+    window.location.assign(buildAuthBrokerRedirectUrl(mode));
+  }
+
+  function handleSignOutRequest() {
+    if (externalAuthBridge && typeof externalAuthBridge.signOut === 'function') {
+      externalAuthBridge.signOut();
+    }
+  }
+
+  function openAccountPopover() {
+    closeNoteMenu();
+    closeBoardMenu();
+    isAccountPopoverOpen = true;
+    renderAccountUi();
+    accountPopover?.classList.add('is-open');
+    accountMenuBtn?.classList.add('is-open');
+    accountMenuBtn?.setAttribute('aria-expanded', 'true');
+  }
+
+  function closeAccountPopover({ restoreFocus = false } = {}) {
+    if (!isAccountPopoverOpen) return;
+    isAccountPopoverOpen = false;
+    accountPopover?.classList.remove('is-open');
+    accountMenuBtn?.classList.remove('is-open');
+    accountMenuBtn?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) accountMenuBtn?.focus();
+  }
+
+  function toggleAccountPopover() {
+    if (isAccountPopoverOpen) {
+      closeAccountPopover();
+    } else {
+      openAccountPopover();
+    }
+  }
+
+  accountMenuBtn?.addEventListener('pointerdown', e => e.stopPropagation());
+  accountMenuBtn?.addEventListener('click', e => {
+    e.stopPropagation();
+    toggleAccountPopover();
+  });
+  accountPopover?.addEventListener('pointerdown', e => e.stopPropagation());
+  accountSigninBtn?.addEventListener('click', () => {
+    closeAccountPopover();
+    handleAuthRedirect('signin');
+  });
+  accountRegisterBtn?.addEventListener('click', () => {
+    closeAccountPopover();
+    handleAuthRedirect('register');
+  });
+  accountSyncNowBtn?.addEventListener('click', () => {
+    if (externalAuthBridge && typeof externalAuthBridge.syncNow === 'function') {
+      externalAuthBridge.syncNow();
+    }
+  });
+  accountSignoutBtn?.addEventListener('click', () => {
+    closeAccountPopover();
+    handleSignOutRequest();
   });
 
   boardBurgerBtn.addEventListener('click', e => {
@@ -2230,6 +2758,9 @@
     if (openNoteMenuId && !noteMenu.contains(e.target) && !e.target.closest('.note-burger-btn')) {
       closeNoteMenu();
     }
+    if (isAccountPopoverOpen && accountPopover && !accountPopover.contains(e.target) && !accountMenuBtn?.contains(e.target)) {
+      closeAccountPopover();
+    }
   });
 
   /* -------------------------------------------------------------
@@ -2240,8 +2771,10 @@
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA';
 
     if (e.key === 'Escape') {
+      const wasAccountOpen = isAccountPopoverOpen && accountPopover?.contains(document.activeElement);
       closeNoteMenu();
       closeBoardMenu();
+      closeAccountPopover({ restoreFocus: Boolean(wasAccountOpen) });
       if (isTyping) document.activeElement.blur();
       return;
     }
@@ -2351,12 +2884,167 @@
   });
 
   /* -------------------------------------------------------------
-     Boot
+     Boot & Cloud Bridge
      ------------------------------------------------------------- */
-  loadState();
+  let authBootTimer = null;
+  function clearAuthHydrating() {
+    clearTimeout(authBootTimer);
+    authBootTimer = null;
+    document.body.classList.remove('auth-hydrating');
+  }
+
+  try {
+    if (localStorage.getItem(SESSION_HINT_KEY) === '1') {
+      document.body.classList.add('auth-hydrating');
+      authBootTimer = setTimeout(clearAuthHydrating, 650);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+
+  loadState('guest');
   applyBoardAppearance();
   syncAllNotesDOM();
   renderDrawings();
   updateHistoryButtons();
   updateSaveStatus(false);
+
+  window.__therustivaWhiteboard = {
+    getScope() {
+      return activeScope;
+    },
+    getState() {
+      return JSON.parse(JSON.stringify(state));
+    },
+    getDirtyFlags() {
+      return { ...dirtyFlags };
+    },
+    clearDirtyFlags() {
+      dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
+      writeDirtyFlags(activeScope, dirtyFlags);
+    },
+    flushLocalSave() {
+      if (saveTimer) persistNow({ triggerCloud: false });
+    },
+    createStarterState() {
+      seedStarterNotes();
+      return JSON.parse(JSON.stringify(state));
+    },
+    readGuestMigrationCandidate() {
+      const guestKey = scopeAreaKey('guest', 'whiteboard_v1');
+      const guestRaw = safeReadJson(guestKey, null);
+      if (guestRaw && typeof guestRaw === 'object' && Array.isArray(guestRaw.notes)) {
+        return {
+          state: normalizeLoadedState(guestRaw),
+          sourceKey: guestKey,
+          hasUserEdits: !isUntouchedStarter(guestRaw)
+        };
+      }
+      const legacyRaw = safeReadJson(LEGACY_STORAGE_KEY, null);
+      if (legacyRaw && typeof legacyRaw === 'object' && Array.isArray(legacyRaw.notes)) {
+        return {
+          state: normalizeLoadedState(legacyRaw),
+          sourceKey: LEGACY_STORAGE_KEY,
+          hasUserEdits: !isUntouchedStarter(legacyRaw)
+        };
+      }
+      return null;
+    },
+    clearGuestWorkspace() {
+      safeRemoveKey(scopeAreaKey('guest', 'whiteboard_v1'));
+      safeRemoveKey(scopeAreaKey('guest', 'whiteboard_dirty'));
+      safeRemoveKey(scopeAreaKey('guest', 'whiteboard_watermark'));
+      safeRemoveKey(LEGACY_STORAGE_KEY);
+    },
+    clearLegacyStorageKey() {
+      safeRemoveKey(LEGACY_STORAGE_KEY);
+    },
+    switchScope(newScope, nextState = null, { resetHistory = true, dirty = null } = {}) {
+      if (saveTimer) persistNow({ triggerCloud: false });
+      activeDrag = null;
+      activeResize = null;
+      activePan = null;
+      activeStroke = null;
+      physicsMap.clear();
+      camAnim = null;
+
+      activeScope = newScope || 'guest';
+      if (resetHistory) {
+        undoStack = [];
+        redoStack = [];
+        selectedNoteId = null;
+        confirmClearBoard = false;
+        searchQuery = '';
+        closeNoteMenu();
+        closeBoardMenu();
+        closeAccountPopover();
+        updateHistoryButtons();
+      }
+
+      if (nextState && typeof nextState === 'object') {
+        state = normalizeLoadedState(nextState);
+        dirtyFlags = dirty && typeof dirty === 'object'
+          ? {
+              notes: Boolean(dirty.notes),
+              drawings: Boolean(dirty.drawings),
+              board: Boolean(dirty.board),
+              camera: Boolean(dirty.camera)
+            }
+          : { notes: false, drawings: false, board: false, camera: false };
+        persistNow({ fromRemote: true, triggerCloud: false });
+      } else {
+        loadState(activeScope);
+      }
+
+      applyBoardAppearance();
+      syncAllNotesDOM({ preserveFocused: !resetHistory });
+      renderDrawings();
+      updateSaveStatus(false);
+    },
+    applyRemoteMerge(nextState, { dirty = null } = {}) {
+      if (!nextState || typeof nextState !== 'object') return;
+      state = normalizeLoadedState(nextState);
+      if (dirty && typeof dirty === 'object') {
+        dirtyFlags = {
+          notes: Boolean(dirty.notes),
+          drawings: Boolean(dirty.drawings),
+          board: Boolean(dirty.board),
+          camera: Boolean(dirty.camera)
+        };
+      }
+      applyBoardAppearance();
+      syncAllNotesDOM({ preserveFocused: true });
+      renderDrawings();
+      persistNow({ fromRemote: true, triggerCloud: false });
+      if (isBoardMenuOpen) renderBoardMenu();
+    },
+    setCloudSyncState(nextStatus) {
+      cloudStatus = { ...cloudStatus, ...(nextStatus || {}) };
+      updateSaveStatus(Boolean(saveTimer));
+      if (isBoardMenuOpen) renderBoardMenu();
+    },
+    setSessionHint(active) {
+      try {
+        if (active) localStorage.setItem(SESSION_HINT_KEY, '1');
+        else localStorage.removeItem(SESSION_HINT_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    },
+    notifyAuthBootReady() {
+      clearAuthHydrating();
+    },
+    showNotice(message) {
+      showToast(message);
+    },
+    onLocalChange(listener) {
+      if (typeof listener !== 'function') return () => {};
+      localChangeListeners.add(listener);
+      return () => localChangeListeners.delete(listener);
+    },
+    registerAuthBridge(bridge) {
+      externalAuthBridge = bridge || null;
+    },
+    buildAuthBrokerRedirectUrl
+  };
 })();

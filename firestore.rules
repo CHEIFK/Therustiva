@@ -30,6 +30,14 @@ service cloud.firestore {
     // Subcollection: users/{uid}/appStates/{appId}
     //   - appId, stateJson, bestScore (optional), revision, clientUpdatedAt, updatedAt
     //
+    // Subcollection: users/{uid}/whiteboards/{boardId}
+    //   - boardId, schemaVersion, writerId, storageMode, inlineData, chunkCount, chunkEpoch,
+    //     noteCount, drawingCount, checksum, board, camera, boardUpdatedAt, cameraUpdatedAt,
+    //     drawingsUpdatedAt, revision, clientUpdatedAt, createdAt, updatedAt
+    //
+    // Subcollection: users/{uid}/whiteboards/{boardId}/chunks/{chunkId}
+    //   - chunkId, epoch, index, totalChunks, data, updatedAt
+    //
     // ===============================================================
 
     function isAuthenticated() {
@@ -174,6 +182,119 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidWhiteboardAppearance(board) {
+      return board is map
+        && board.keys().hasAll([
+          'surface', 'grid', 'snap', 'defaultColor',
+          'defaultFont', 'defaultFontSize', 'defaultMode'
+        ])
+        && board.keys().hasOnly([
+          'surface', 'grid', 'snap', 'defaultColor',
+          'defaultFont', 'defaultFontSize', 'defaultMode'
+        ])
+        && board.surface is string && board.surface.matches('^[a-z0-9_-]{1,32}$')
+        && board.grid is string && board.grid.matches('^[a-z0-9_-]{1,32}$')
+        && board.snap is bool
+        && board.defaultColor is string && board.defaultColor.matches('^[a-z0-9_-]{1,32}$')
+        && board.defaultFont is string && board.defaultFont.matches('^[a-z0-9_-]{1,32}$')
+        && board.defaultFontSize is string && board.defaultFontSize.matches('^[a-z0-9_-]{1,16}$')
+        && board.defaultMode is string && board.defaultMode.matches('^[a-z0-9_-]{1,32}$');
+    }
+
+    function isValidWhiteboardCamera(camera) {
+      return camera is map
+        && camera.keys().hasAll(['x', 'y', 'zoom'])
+        && camera.keys().hasOnly(['x', 'y', 'zoom'])
+        && camera.x is number
+        && camera.y is number
+        && camera.zoom is number
+        && camera.zoom >= 0.1
+        && camera.zoom <= 10;
+    }
+
+    function isValidWhiteboardDoc(data, boardId) {
+      return data.keys().hasAll([
+          'boardId', 'schemaVersion', 'writerId', 'storageMode',
+          'inlineData', 'chunkCount', 'chunkEpoch', 'noteCount',
+          'drawingCount', 'checksum', 'board', 'camera',
+          'boardUpdatedAt', 'cameraUpdatedAt', 'drawingsUpdatedAt',
+          'revision', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'boardId', 'schemaVersion', 'writerId', 'storageMode',
+          'inlineData', 'chunkCount', 'chunkEpoch', 'noteCount',
+          'drawingCount', 'checksum', 'board', 'camera',
+          'boardUpdatedAt', 'cameraUpdatedAt', 'drawingsUpdatedAt',
+          'revision', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.boardId is string
+        && data.boardId == boardId
+        && data.boardId.matches('^[a-z0-9_-]{2,40}$')
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.writerId is string
+        && data.writerId.size() >= 1
+        && data.writerId.size() <= 64
+        && data.storageMode in ['inline', 'chunked']
+        && data.inlineData is string
+        && data.inlineData.size() <= 250000
+        && data.chunkCount is int
+        && data.chunkCount >= 0
+        && data.chunkCount <= 200
+        && data.chunkEpoch is string
+        && data.chunkEpoch.matches('^[A-Za-z0-9_-]{0,64}$')
+        && (
+          (data.storageMode == 'inline' && data.chunkCount == 0 && data.chunkEpoch == '')
+          || (data.storageMode == 'chunked' && data.chunkCount >= 1 && data.inlineData == '' && data.chunkEpoch.size() >= 1)
+        )
+        && data.noteCount is int
+        && data.noteCount >= 0
+        && data.noteCount <= 50000
+        && data.drawingCount is int
+        && data.drawingCount >= 0
+        && data.drawingCount <= 100000
+        && data.checksum is string
+        && data.checksum.size() >= 1
+        && data.checksum.size() <= 128
+        && isValidWhiteboardAppearance(data.board)
+        && isValidWhiteboardCamera(data.camera)
+        && data.boardUpdatedAt is int && data.boardUpdatedAt >= 0
+        && data.cameraUpdatedAt is int && data.cameraUpdatedAt >= 0
+        && data.drawingsUpdatedAt is int && data.drawingsUpdatedAt >= 0
+        && data.revision is int
+        && data.revision >= 1
+        && data.revision <= 10000000
+        && data.clientUpdatedAt is int
+        && data.clientUpdatedAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWhiteboardChunk(data, chunkId) {
+      return data.keys().hasAll([
+          'chunkId', 'epoch', 'index', 'totalChunks', 'data', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'chunkId', 'epoch', 'index', 'totalChunks', 'data', 'updatedAt'
+        ])
+        && data.chunkId is string
+        && data.chunkId == chunkId
+        && data.chunkId.matches('^[A-Za-z0-9_-]{1,80}$')
+        && data.epoch is string
+        && data.epoch.matches('^[A-Za-z0-9_-]{1,64}$')
+        && data.index is int
+        && data.index >= 0
+        && data.index < 200
+        && data.totalChunks is int
+        && data.totalChunks >= 1
+        && data.totalChunks <= 200
+        && data.index < data.totalChunks
+        && data.data is string
+        && data.data.size() > 0
+        && data.data.size() <= 250000
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{uid} {
       // Users can read only their own profile; admins can read individual profiles.
       allow get: if isOwner(uid) || isAdmin();
@@ -218,6 +339,31 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time
           && request.resource.data.revision >= resource.data.revision;
         allow delete: if false;
+      }
+
+      match /whiteboards/{boardId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && isValidWhiteboardDoc(request.resource.data, boardId)
+          && request.resource.data.revision == 1
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(uid)
+          && isValidWhiteboardDoc(request.resource.data, boardId)
+          && request.resource.data.boardId == resource.data.boardId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.revision >= resource.data.revision;
+        allow delete: if false;
+
+        match /chunks/{chunkId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isOwner(uid)
+            && boardId.matches('^[a-z0-9_-]{2,40}$')
+            && isValidWhiteboardChunk(request.resource.data, chunkId)
+            && request.resource.data.updatedAt == request.time;
+          allow delete: if isOwner(uid);
+        }
       }
     }
 

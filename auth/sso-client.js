@@ -101,6 +101,7 @@ export async function attemptCrossSubdomainSso(auth) {
       if (!data?.customToken) return false;
 
       await signInWithCustomToken(auth, data.customToken);
+      clearSsoOptOutSid();
       return true;
     } catch {
       return false;
