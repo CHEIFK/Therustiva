@@ -4,12 +4,89 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="A fast, private, offline-first infinite whiteboard for sticky notes, ideas and checklists.">
-<title>Whiteboard — Infinite Notes</title>
+<meta name="description" content="Use Therustiva's free, private, offline-first infinite whiteboard for sticky notes, checklists, and freehand drawing right in your browser.">
+<link rel="canonical" href="https://therustiva.com/pages/infinte-board">
+<meta property="og:title" content="Infinite Whiteboard &amp; Offline Sticky Notes — Therustiva">
+<meta property="og:description" content="Use Therustiva's free, private, offline-first infinite whiteboard for sticky notes, checklists, and freehand drawing right in your browser.">
+<meta property="og:url" content="https://therustiva.com/pages/infinte-board">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Therustiva">
+<meta property="og:locale" content="en_IN">
+<meta property="og:image" content="https://therustiva.com/assets/therustiva-social-preview-1200x630.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Therustiva brand banner featuring the green leaf T logo and Create, Play, Learn, Grow tagline">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Infinite Whiteboard &amp; Offline Sticky Notes — Therustiva">
+<meta name="twitter:description" content="Use Therustiva's free, private, offline-first infinite whiteboard for sticky notes, checklists, and freehand drawing right in your browser.">
+<meta name="twitter:image" content="https://therustiva.com/assets/therustiva-social-preview-1200x630.png">
+<meta name="twitter:image:alt" content="Therustiva brand banner featuring the green leaf T logo and Create, Play, Learn, Grow tagline">
+<title>Infinite Whiteboard &amp; Offline Sticky Notes — Therustiva</title>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://therustiva.com/#organization",
+      "name": "Therustiva",
+      "url": "https://therustiva.com/",
+      "logo": "https://therustiva.com/assets/therustiva-favicon-512.png",
+      "email": "hello@therustiva.com"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://therustiva.com/#website",
+      "name": "Therustiva",
+      "url": "https://therustiva.com/",
+      "publisher": {
+        "@id": "https://therustiva.com/#organization"
+      }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://therustiva.com/pages/infinte-board#webpage",
+      "url": "https://therustiva.com/pages/infinte-board",
+      "name": "Infinite Whiteboard & Offline Sticky Notes — Therustiva",
+      "description": "Use Therustiva's free, private, offline-first infinite whiteboard for sticky notes, checklists, and freehand drawing right in your browser.",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://therustiva.com/#website"
+      },
+      "mainEntity": {
+        "@id": "https://therustiva.com/pages/infinte-board#app"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://therustiva.com/pages/infinte-board#app",
+      "name": "Therustiva Infinite Whiteboard",
+      "url": "https://therustiva.com/pages/infinte-board",
+      "description": "A fast, private, offline-first infinite whiteboard for sticky notes, checklists, and freehand drawing in the browser.",
+      "applicationCategory": "ProductivityApplication",
+      "operatingSystem": "Web Browser",
+      "browserRequirements": "Requires JavaScript and a modern web browser",
+      "isAccessibleForFree": true,
+      "featureList": [
+        "Offline-first local browser storage",
+        "Infinite pan and zoom whiteboard canvas",
+        "Sticky notes and checklists",
+        "Freehand drawing and eraser tools",
+        "JSON backup export/import and Markdown export"
+      ],
+      "publisher": {
+        "@id": "https://therustiva.com/#organization"
+      }
+    }
+  ]
+}
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=EB+Garamond:wght@400;500;600&family=Fira+Code:wght@400;500&family=Libre+Baskerville:wght@400;700&family=Manrope:wght@400;500;600;700&family=Nunito:wght@400;500;600;700&family=Playfair+Display:wght@400;500;600&family=Roboto+Slab:wght@400;500;600&family=Caveat:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23FFF5B8' stroke='%23252319' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='4'/%3E%3Cpath d='M8 9h8M8 13h5'/%3E%3C/svg%3E">
+<link rel="icon" href="/assets/therustiva-favicon.ico" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
+<link rel="icon" type="image/png" sizes="512x512" href="/assets/therustiva-favicon-512.png">
+<link rel="apple-touch-icon" sizes="512x512" href="/assets/therustiva-favicon-512.png">
 <style>
   :root {
     --board-bg: #F6F5F1;
@@ -714,6 +791,14 @@
     cursor: pointer;
   }
 
+  .brand-label .wordmark {
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+    line-height: 1;
+  }
+
   .brand-mark {
     width: 17px;
     height: 17px;
@@ -945,10 +1030,20 @@
   }
 
   .menu-title {
+    margin: 0;
     font-size: 12px;
     font-weight: 700;
     letter-spacing: -0.01em;
     color: var(--chrome-text);
+  }
+
+  .menu-footer {
+    padding: 4px 4px 6px;
+    border-top: 1px solid var(--chrome-border);
+  }
+
+  .menu-home-link {
+    text-decoration: none;
   }
 
   .menu-status {
@@ -1470,7 +1565,7 @@
     #board-menu {
       width: calc(100vw - 28px);
     }
-    .brand-label span.wordmark {
+    .brand-label .wordmark {
       display: none;
     }
     .hud-dock {
@@ -1590,7 +1685,7 @@
   <!-- Infinite Whiteboard Canvas -->
   <div id="board-viewport" class="mode-select grid-dots" tabindex="0" role="application" aria-label="Infinite whiteboard canvas. Double-click or press N to add a note.">
     <div id="world">
-      <svg class="origin-mark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2">
+      <svg class="origin-mark" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2">
         <path d="M10 2v16M2 10h16"/>
       </svg>
       <div id="notes-layer"></div>
@@ -1612,16 +1707,16 @@
   <!-- Top-Left: Board Burger & Minimal Brand -->
   <header class="hud-top-left" role="banner">
     <button id="board-burger-btn" class="burger-trigger" type="button" title="Board menu" aria-label="Open whiteboard menu" aria-expanded="false">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
         <path d="M4 7h16M4 12h16M4 17h11"/>
       </svg>
     </button>
     <div class="brand-label" id="brand-center" title="Saved offline automatically">
-      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="3" width="18" height="18" rx="4"/>
         <path d="M8 9h8M8 13h5"/>
       </svg>
-      <span class="wordmark">Whiteboard</span>
+      <h1 class="wordmark">Whiteboard</h1>
       <span id="save-dot" class="save-dot" title="Saved offline"></span>
     </div>
   </header>
@@ -1633,26 +1728,26 @@
       <label class="draw-size-label" title="Pencil size"><span>Pencil</span><input id="draw-size" type="range" min="1" max="16" value="3" aria-label="Pencil size"></label>
       <span class="draw-tool-divider" aria-hidden="true"></span>
       <button id="draw-eraser-btn" class="draw-tool-toggle" type="button" aria-pressed="false" title="Erase parts of drawings">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4-4a2 2 0 0 1 0-3l9-9a2 2 0 0 1 3 0l6 6a2 2 0 0 1 0 3l-7 7H7Z"/><path d="m8 8 8 8M12 21h9"/></svg>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4-4a2 2 0 0 1 0-3l9-9a2 2 0 0 1 3 0l6 6a2 2 0 0 1 0 3l-7 7H7Z"/><path d="m8 8 8 8M12 21h9"/></svg>
         Eraser
       </button>
       <label class="draw-eraser-label" title="Eraser size"><span>Size</span><input id="eraser-size" type="range" min="8" max="64" value="24" aria-label="Eraser size"></label>
       <button id="clear-drawings-btn" type="button" title="Erase every drawing, keep notes">Clean drawings</button>
     </div>
     <button id="tool-draw-btn" class="hud-icon-btn" type="button" title="Draw on board (D)" aria-label="Draw mode">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="m4 20 4.5-1 10.8-10.8a2.1 2.1 0 0 0-3-3L5.5 16 4 20Z"/>
         <path d="m14.5 6.5 3 3"/>
       </svg>
     </button>
     <button id="quick-search-btn" class="hud-icon-btn" type="button" title="Search notes (Ctrl+F)" aria-label="Search notes">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="11" cy="11" r="7"/>
         <path d="m20 20-3.5-3.5"/>
       </svg>
     </button>
     <button id="quick-fit-btn" class="hud-icon-btn" type="button" title="Fit all notes" aria-label="Fit all notes">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
       </svg>
     </button>
@@ -1661,62 +1756,70 @@
   <!-- Bottom-Center Minimal Dock -->
   <nav class="hud-dock" aria-label="Whiteboard tools">
     <button id="add-note-btn" class="dock-primary-btn" type="button" title="Add sticky note (N)">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
         <path d="M12 5v14M5 12h14"/>
       </svg>
       <span>New Note</span>
     </button>
     <div class="dock-divider"></div>
     <button id="tool-select-btn" class="hud-icon-btn is-active" type="button" title="Select & move notes (V)" aria-label="Select mode">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="m4 4 7 17 2.5-7.5L21 11 4 4Z"/>
       </svg>
     </button>
     <button id="tool-pan-btn" class="hud-icon-btn" type="button" title="Pan board (H or Space+Drag)" aria-label="Pan mode">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8"/>
         <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>
       </svg>
     </button>
     <div class="dock-divider"></div>
     <button id="undo-btn" class="hud-icon-btn" type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M9 14 4 9l5-5"/>
         <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>
       </svg>
     </button>
     <button id="redo-btn" class="hud-icon-btn" type="button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="m15 14 5-5-5-5"/>
         <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>
       </svg>
     </button>
     <div class="dock-divider"></div>
     <button id="centre-view-btn" class="hud-icon-btn" type="button" title="Centre view" aria-label="Centre view">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
     </button>
     <button id="zoom-out-btn" class="hud-icon-btn" type="button" title="Zoom out" aria-label="Zoom out">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
         <path d="M5 12h14"/>
       </svg>
     </button>
     <button id="zoom-reset-btn" class="zoom-readout" type="button" title="Reset zoom (Ctrl+0)">100%</button>
     <button id="zoom-in-btn" class="hud-icon-btn" type="button" title="Zoom in" aria-label="Zoom in">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
         <path d="M12 5v14M5 12h14"/>
       </svg>
     </button>
   </nav>
 
   <!-- Whole-Whiteboard Burger Menu -->
-  <aside id="board-menu" class="popover" role="menu" aria-label="Whiteboard settings">
+  <aside id="board-menu" class="popover" aria-label="Whiteboard settings">
     <div class="menu-header">
-      <span class="menu-title">Whiteboard</span>
+      <h2 class="menu-title">Whiteboard</h2>
       <span class="menu-status">
         <span id="menu-status-text">Saved offline</span>
       </span>
     </div>
     <div class="popover-scroll" id="board-menu-body"></div>
+    <nav class="menu-footer" aria-label="Therustiva site">
+      <a class="menu-item menu-home-link" href="/">
+        <span class="menu-item-left">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          <span>Back to Therustiva</span>
+        </span>
+      </a>
+    </nav>
   </aside>
 
   <!-- Per-Note Burger Menu (rendered at native 1:1 viewport scale) -->
