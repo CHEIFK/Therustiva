@@ -144,15 +144,6 @@
             </svg>
             <span class="visually-hidden" id="nav-account-username">Account</span>
           </button>
-          <a class="nav-note-btn" id="nav-note-btn" href="/pages/infinte-board" aria-label="Infinite Whiteboard Notes">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="24 14 78 84" width="24" height="24" aria-hidden="true" focusable="false">
-              <path d="M68 28 H42 A10 10 0 0 0 32 38 V82 A10 10 0 0 0 42 92 H74 A10 10 0 0 0 84 82 V55" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
-              <line x1="45" y1="48" x2="71" y2="48" stroke="currentColor" stroke-width="5" stroke-linecap="round" />
-              <line x1="45" y1="61" x2="71" y2="61" stroke="currentColor" stroke-width="5" stroke-linecap="round" />
-              <line x1="45" y1="74" x2="71" y2="74" stroke="currentColor" stroke-width="5" stroke-linecap="round" />
-              <path d="M84 19 Q84 32 97 32 Q84 32 84 45 Q84 32 71 32 Q84 32 84 19 Z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-            </svg>
-          </a>
           <a class="nav-cta" href="#contact">Get in touch <span aria-hidden="true">↗</span></a>
         </div>
       </nav>
@@ -286,7 +277,7 @@
 
   <footer class="site-footer">
     <div class="container footer-top"><a class="brand brand-footer" href="/"><span class="brand-mark">T</span><span>THERUSTIVA<span class="brand-dot">.</span></span></a><p>A considered way to clean.</p><a class="back-top" href="#">Back to top ↑</a></div>
-    <div class="container footer-bottom"><span>© <span id="year"></span> Therustiva. All rights reserved.</span><span>Made for the everyday.</span><a href="/pages/infinte-board">Infinite Whiteboard</a><a href="mailto:hello@therustiva.com">hello@therustiva.com</a></div>
+    <div class="container footer-bottom"><span>© <span id="year"></span> Therustiva. All rights reserved.</span><span>Made for the everyday.</span><a href="mailto:hello@therustiva.com">hello@therustiva.com</a></div>
   </footer>
 
   <dialog id="auth-dialog" class="auth-dialog" closedby="any" aria-labelledby="auth-dialog-title">
@@ -456,47 +447,6 @@
         <button type="button" class="button button-dark auth-submit" id="auth-logout-btn" data-idle-label="Sign out">
           <span class="auth-btn-label">Sign out</span> <span aria-hidden="true">→</span>
         </button>
-      </div>
-    </div>
-  </dialog>
-
-  <dialog id="notes-dialog" class="auth-dialog notes-dialog" closedby="any" aria-labelledby="notes-dialog-title">
-    <div class="auth-dialog-card notes-dialog-card">
-      <div class="auth-dialog-head">
-        <p class="eyebrow"><span class="eyebrow-line"></span> Notes</p>
-        <button type="button" class="auth-close-btn" id="notes-close-btn" aria-label="Close notes dialog">
-          <span aria-hidden="true">×</span>
-        </button>
-      </div>
-      <div class="notes-header-row">
-        <div>
-          <h1 id="notes-dialog-title" class="auth-dialog-title">Your <em>notes.</em></h1>
-          <p class="notes-sync-banner">
-            <span id="notes-sync-banner-text">Saved locally on this browser.</span>
-            <button type="button" class="notes-signin-link" id="notes-signin-cta">Sign in to sync</button>
-          </p>
-        </div>
-        <button type="button" class="button button-dark notes-new-btn" id="notes-new-btn">+ New note</button>
-      </div>
-
-      <div class="notes-workspace">
-        <div class="notes-sidebar" id="notes-list" role="region" aria-label="Saved notes"></div>
-        <form id="notes-editor-form" class="notes-editor">
-          <div class="auth-field">
-            <label for="note-title-input">Title</label>
-            <input id="note-title-input" name="title" type="text" maxlength="120" placeholder="Note title" autocomplete="off">
-          </div>
-          <div class="auth-field">
-            <label for="note-body-input">Note</label>
-            <textarea id="note-body-input" name="body" rows="7" maxlength="20000" placeholder="Write a quick note…"></textarea>
-          </div>
-          <div class="notes-editor-actions">
-            <button type="button" class="notes-tool-btn" id="notes-pin-btn" aria-pressed="false">Pin</button>
-            <button type="button" class="notes-tool-btn notes-delete-btn" id="notes-delete-btn" disabled>Delete</button>
-            <button type="submit" class="button button-dark notes-save-btn">Save note <span aria-hidden="true">→</span></button>
-          </div>
-          <p class="auth-status notes-status" id="notes-status" role="status" aria-live="polite"></p>
-        </form>
       </div>
     </div>
   </dialog>

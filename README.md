@@ -24,7 +24,7 @@ Google Cloud Run services, or billing upgrades required.
 
 Users enter only a username and password. Usernames are normalized to lowercase
 and mapped internally to synthetic emails (`<username>@therustiva.local`).
-Profiles, preferences, notes (`#nav-note-btn`), and per-app states live in
+Profiles, preferences, notes, and per-app states live in
 Firestore under `/users/{uid}/...` with strict owner-only security rules.
 
 ### Setup checklist
@@ -57,6 +57,6 @@ Notes on logout behavior:
 ## SEO & Cloudflare Pages routing
 
 - Root [sitemap.xml](sitemap.xml), [robots.txt](robots.txt), [404.html](404.html), and [_headers](_headers) configure search indexing and genuine HTTP `404` responses on Cloudflare Pages without interfering with `functions/api/*`.
-- Presence of root [404.html](404.html) disables Cloudflare Pages' default SPA fallback so unknown URLs return HTTP `404` while valid routes (`/`, `/pages/infinte-board`), static assets, and API Functions remain intact.
+- Presence of root [404.html](404.html) disables Cloudflare Pages' default SPA fallback so unknown URLs return HTTP `404` while valid routes (`/`), static assets, and API Functions remain intact.
 - [shared/seo.js](shared/seo.js) provides reusable per-page SEO, Open Graph, Twitter/X, favicon, canonical URL, and JSON-LD Schema.org builders (including the shared assets in `assets/`) for future subdomains (`play.therustiva.com`, `games.therustiva.com`, `notes.therustiva.com`, `blog.therustiva.com`). Each app should supply its own `title`, `description`, `canonicalUrl`, and structured data rather than duplicating homepage metadata.
 - Both `https://therustiva.com` and `https://www.therustiva.com` remain accessible without a forced redirect, while canonical tags, `sitemap.xml`, JSON-LD, and Open Graph/Twitter metadata designate `https://therustiva.com` as the preferred canonical domain.
