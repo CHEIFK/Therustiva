@@ -4,6 +4,7 @@ import {
   clamp,
   computeBoardChecksum,
   createClientId,
+  getWorkspaceLastModifiedMs,
   mergeWhiteboardStates,
   normalizeWhiteboardState
 } from "./notes-sync-helpers.js";
@@ -15,6 +16,9 @@ const BATCH_OP_LIMIT = 200;
 const CONTENT_SYNC_DEBOUNCE_MS = 1200;
 const CAMERA_SYNC_DEBOUNCE_MS = 3500;
 const SCOPE_KEY_PREFIX = "therustiva:v1:";
+const BACKUP_DB_NAME = "therustiva_notes_backups";
+const BACKUP_STORE_NAME = "cloud_backups";
+const GUEST_DEFERRED_SESSION_PREFIX = "therustiva_guest_transfer_deferred_";
 
 const WRITER_ID = createClientId("tab");
 const MODULE_BASE = window.location.pathname.startsWith("/apps/notes")
@@ -59,8 +63,224 @@ function watermarkKey(uid) {
   return `${SCOPE_KEY_PREFIX}${uid}:whiteboard_watermark`;
 }
 
-function pendingGuestKey(uid) {
-  return `${SCOPE_KEY_PREFIX}${uid}:pending_guest_migration`;
+function backupMetaKey(uid) {
+  return `${SCOPE_KEY_PREFIX}${uid}:cloud_backup_meta`;
+}
+
+function backupFallbackKey(uid) {
+  return `${SCOPE_KEY_PREFIX}${uid}:cloud_backup_data`;
+}
+
+function deferredGuestSessionKey(uid) {
+  return `${GUEST_DEFERRED_SESSION_PREFIX}${uid}`;
+}
+
+function getDeferredGuestChecksum(uid) {
+  if (!uid) return "";
+  try {
+    return sessionStorage.getItem(deferredGuestSessionKey(uid)) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setDeferredGuestChecksum(uid, checksum) {
+  if (!uid || !checksum) return;
+  try {
+    sessionStorage.setItem(deferredGuestSessionKey(uid), checksum);
+  } catch {
+    // Ignore restricted sessionStorage errors.
+  }
+}
+
+function clearDeferredGuestChecksum(uid) {
+  if (!uid) return;
+  try {
+    sessionStorage.removeItem(deferredGuestSessionKey(uid));
+  } catch {
+    // Ignore restricted sessionStorage errors.
+  }
+}
+
+function formatWorkspaceDate(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num <= 0) return "Unknown date";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short"
+    }).format(new Date(num));
+  } catch {
+    return new Date(num).toLocaleString();
+  }
+}
+
+function formatWorkspaceSummary(state) {
+  const norm = normalizeWhiteboardState(state);
+  const noteCount = norm.notes.length;
+  const drawCount = norm.drawings.length;
+  const parts = [
+    `${noteCount} note${noteCount === 1 ? "" : "s"}`,
+    `${drawCount} drawing${drawCount === 1 ? "" : "s"}`
+  ];
+  return parts.join(" · ");
+}
+
+function downloadWorkspaceJsonFile(state, filenamePrefix = "infinite-board-backup") {
+  const date = new Date().toISOString().slice(0, 10);
+  const cleanPrefix = String(filenamePrefix || "infinite-board-backup")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "infinite-board-backup";
+  const payload = JSON.stringify(normalizeWhiteboardState(state), null, 2);
+  const blob = new Blob([payload], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${cleanPrefix}-${date}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function openBackupDb() {
+  if (typeof indexedDB === "undefined") {
+    return Promise.reject(new Error("INDEXEDDB_UNAVAILABLE"));
+  }
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(BACKUP_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(BACKUP_STORE_NAME)) {
+        db.createObjectStore(BACKUP_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("INDEXEDDB_OPEN_FAILED"));
+  });
+}
+
+async function idbPutBackup(uid, record) {
+  const idb = await openBackupDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = idb.transaction(BACKUP_STORE_NAME, "readwrite");
+      tx.objectStore(BACKUP_STORE_NAME).put(record, uid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error("INDEXEDDB_WRITE_FAILED"));
+      tx.onabort = () => reject(tx.error || new Error("INDEXEDDB_WRITE_ABORTED"));
+    });
+    const readBack = await new Promise((resolve, reject) => {
+      const tx = idb.transaction(BACKUP_STORE_NAME, "readonly");
+      const req = tx.objectStore(BACKUP_STORE_NAME).get(uid);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error("INDEXEDDB_VERIFY_FAILED"));
+    });
+    return readBack;
+  } finally {
+    idb.close();
+  }
+}
+
+async function idbGetBackup(uid) {
+  const idb = await openBackupDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = idb.transaction(BACKUP_STORE_NAME, "readonly");
+      const req = tx.objectStore(BACKUP_STORE_NAME).get(uid);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error("INDEXEDDB_READ_FAILED"));
+    });
+  } finally {
+    idb.close();
+  }
+}
+
+async function saveRecoverableCloudBackup(uid, username, remoteLoaded) {
+  if (!uid || !remoteLoaded?.state) {
+    throw new Error("NO_CLOUD_DATA_TO_BACKUP");
+  }
+  const normalizedState = normalizeWhiteboardState(remoteLoaded.state);
+  const checksum = remoteLoaded.meta?.checksum || computeBoardChecksum(normalizedState);
+  const record = {
+    version: 1,
+    uid,
+    username: username || "member",
+    backedUpAt: Date.now(),
+    updatedAtMs: remoteLoaded.updatedAtMs || getWorkspaceLastModifiedMs(normalizedState),
+    checksum,
+    state: normalizedState
+  };
+
+  let verifiedSaved = false;
+  try {
+    const readBack = await idbPutBackup(uid, record);
+    if (readBack && readBack.uid === uid && readBack.checksum === checksum) {
+      verifiedSaved = true;
+      removeKey(backupFallbackKey(uid));
+    }
+  } catch {
+    verifiedSaved = false;
+  }
+
+  if (!verifiedSaved) {
+    if (writeJson(backupFallbackKey(uid), record)) {
+      const readBackLocal = readJson(backupFallbackKey(uid), null);
+      if (readBackLocal && readBackLocal.uid === uid && readBackLocal.checksum === checksum) {
+        verifiedSaved = true;
+      }
+    }
+  }
+
+  if (!verifiedSaved) {
+    throw new Error("BACKUP_VERIFICATION_FAILED");
+  }
+
+  writeJson(backupMetaKey(uid), {
+    backedUpAt: record.backedUpAt,
+    updatedAtMs: record.updatedAtMs,
+    checksum: record.checksum,
+    noteCount: normalizedState.notes.length,
+    drawingCount: normalizedState.drawings.length,
+    username: record.username
+  });
+  activeHasRecoverableBackupUid = uid;
+
+  // Also download a portable JSON backup file for offline recovery.
+  try {
+    downloadWorkspaceJsonFile(normalizedState, `infinite-board-cloud-backup-${record.username}`);
+  } catch {
+    // Browser storage backup is already verified; ignore download blocker errors.
+  }
+
+  return record;
+}
+
+async function readRecoverableCloudBackup(uid) {
+  if (!uid) return null;
+  try {
+    const fromIdb = await idbGetBackup(uid);
+    if (fromIdb && fromIdb.uid === uid && fromIdb.state) {
+      return fromIdb;
+    }
+  } catch {
+    // Fallback to localStorage backup record.
+  }
+  const fromLocal = readJson(backupFallbackKey(uid), null);
+  if (fromLocal && fromLocal.uid === uid && fromLocal.state) {
+    return fromLocal;
+  }
+  return null;
+}
+
+let activeHasRecoverableBackupUid = null;
+
+function hasRecoverableBackupMeta(uid) {
+  if (!uid) return false;
+  if (activeHasRecoverableBackupUid === uid) return true;
+  const meta = readJson(backupMetaKey(uid), null);
+  return Boolean(meta && typeof meta === "object" && meta.checksum);
 }
 
 function hasAnyDirty(flags) {
@@ -219,6 +439,39 @@ function initNotesCloud() {
   const signinStatus = document.getElementById("notes-signin-status");
   const registerStatus = document.getElementById("notes-register-status");
 
+  const transferDialog = document.getElementById("notes-transfer-dialog");
+  const transferCloseBtn = document.getElementById("notes-transfer-close-btn");
+  const transferEyebrow = document.getElementById("notes-transfer-eyebrow");
+  const transferTitle = document.getElementById("notes-transfer-title");
+  const transferSubtitle = document.getElementById("notes-transfer-subtitle");
+  const transferSummary = document.getElementById("notes-transfer-summary");
+  const transferGuestCard = document.getElementById("notes-transfer-guest-card");
+  const transferGuestDate = document.getElementById("notes-transfer-guest-date");
+  const transferGuestCounts = document.getElementById("notes-transfer-guest-counts");
+  const transferCloudCard = document.getElementById("notes-transfer-cloud-card");
+  const transferCloudLabel = document.getElementById("notes-transfer-cloud-label");
+  const transferCloudDate = document.getElementById("notes-transfer-cloud-date");
+  const transferCloudCounts = document.getElementById("notes-transfer-cloud-counts");
+  const transferStatusEl = document.getElementById("notes-transfer-status");
+  const transferViewEmpty = document.getElementById("notes-transfer-view-empty");
+  const transferViewConflict = document.getElementById("notes-transfer-view-conflict");
+  const transferViewConfirmReplace = document.getElementById("notes-transfer-view-confirm-replace");
+  const transferViewConfirmDiscard = document.getElementById("notes-transfer-view-confirm-discard");
+  const transferViewRestoreBackup = document.getElementById("notes-transfer-view-restore-backup");
+  const transferSaveBtn = document.getElementById("notes-transfer-save-btn");
+  const transferKeepLocalBtn = document.getElementById("notes-transfer-keep-local-btn");
+  const transferDownloadBtn = document.getElementById("notes-transfer-download-btn");
+  const transferReplaceBtn = document.getElementById("notes-transfer-replace-btn");
+  const transferKeepCloudBtn = document.getElementById("notes-transfer-keep-cloud-btn");
+  const transferCancelBtn = document.getElementById("notes-transfer-cancel-btn");
+  const transferReplaceBackBtn = document.getElementById("notes-transfer-replace-back-btn");
+  const transferReplaceConfirmBtn = document.getElementById("notes-transfer-replace-confirm-btn");
+  const transferDiscardKeepBtn = document.getElementById("notes-transfer-discard-keep-btn");
+  const transferDiscardConfirmBtn = document.getElementById("notes-transfer-discard-confirm-btn");
+  const transferRestoreDesc = document.getElementById("notes-transfer-restore-desc");
+  const transferRestoreCancelBtn = document.getElementById("notes-transfer-restore-cancel-btn");
+  const transferRestoreConfirmBtn = document.getElementById("notes-transfer-restore-confirm-btn");
+
   let deps = null;
   let cloudInitPromise = null;
   let activeUser = null;
@@ -228,16 +481,29 @@ function initNotesCloud() {
   let cloudSyncTimer = null;
   let deferredMergeTimer = null;
   let syncInFlight = null;
+  let syncInFlightMeta = null;
   let pendingSnapshotRecheck = false;
   let needsProfileRefreshOnOnline = false;
   let isSigningOut = false;
   let remoteKnownDoc = null;
+  let remoteLoadedSnapshot = null;
   let lastCloudChecksum = "";
   let lastAppliedRemoteChecksum = "";
   let lastSyncedAt = 0;
   let lastErrorNoticeAt = 0;
   let sessionGeneration = 0;
   let isAuthSubmitting = false;
+
+  let transferModalState = {
+    mode: null,
+    view: null,
+    uid: null,
+    gen: 0,
+    guestCandidate: null,
+    remoteLoaded: null,
+    backupRecord: null,
+    busy: false
+  };
 
   const interactedFields = new WeakSet();
   setupDialogLightDismiss(authDialog);
@@ -616,13 +882,18 @@ function initNotesCloud() {
         detail:
           customDetail ||
           "Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.",
-        lastSyncedAt: 0
+        lastSyncedAt: 0,
+        hasPendingGuestWorkspace: false,
+        hasRecoverableBackup: false
       });
       return;
     }
 
     const username = resolveUsername(activeUser, activeProfile);
-    const dirty = hasAnyDirty(wb.getDirtyFlags()) || Boolean(readJson(pendingGuestKey(activeUid), null));
+    const dirty = hasAnyDirty(wb.getDirtyFlags());
+    const guestCandidate = wb.readGuestTransferCandidate();
+    const hasPendingGuestWorkspace = Boolean(guestCandidate?.hasUserEdits);
+    const hasRecoverableBackup = hasRecoverableBackupMeta(activeUid);
     const labels = {
       saved: "Saved",
       saving: "Saving…",
@@ -635,9 +906,9 @@ function initNotesCloud() {
       saving: "Saving changes to your Therustiva cloud workspace…",
       syncing: "Synchronizing Infinite Board with your Therustiva account…",
       offline: dirty
-        ? "Offline — changes are saved locally and queued to sync when reconnected."
+        ? "Offline — changes are saved locally in your account cache and queued to sync when reconnected."
         : "Offline — viewing your cached Infinite Board. Changes will sync when online.",
-      error: "Cloud sync failed. Your edits are still queued locally; click Sync now to retry."
+      error: "Cloud sync failed. Your edits are queued in your account cache; click Sync now to retry."
     };
 
     wb.setCloudSyncState({
@@ -646,7 +917,9 @@ function initNotesCloud() {
       state,
       label: labels[state] || "Saved",
       detail: customDetail || defaultDetails[state] || defaultDetails.saved,
-      lastSyncedAt
+      lastSyncedAt,
+      hasPendingGuestWorkspace,
+      hasRecoverableBackup
     });
   }
 
@@ -666,7 +939,7 @@ function initNotesCloud() {
     return doc(getAppStatesCol(uid), `${CHUNK_APP_PREFIX}${index}`);
   }
 
-  async function readRemoteBoardFromMetaSnap(uid, metaSnap, { preferServer = false } = {}) {
+  async function readRemoteBoardFromMetaSnap(uid, metaSnap, { preferServer = false, strictServer = false } = {}) {
     if (!metaSnap || !metaSnap.exists()) return null;
     const docData = metaSnap.data();
     let meta;
@@ -695,6 +968,9 @@ function initNotesCloud() {
       const chunkSnaps = await Promise.all(
         indices.map((i) => {
           const ref = getChunkRef(uid, i);
+          if (strictServer) {
+            return getDocFromServer(ref);
+          }
           if (preferServer && isOnline()) {
             return getDocFromServer(ref).catch(() => getDoc(ref));
           }
@@ -736,6 +1012,11 @@ function initNotesCloud() {
       payload = {};
     }
 
+    const docUpdatedAtMs =
+      (typeof docData.updatedAt?.toMillis === "function" ? docData.updatedAt.toMillis() : 0) ||
+      Number(docData.clientUpdatedAt) ||
+      0;
+
     const remoteState = normalizeWhiteboardState({
       initialized: true,
       notes: Array.isArray(payload.notes) ? payload.notes : [],
@@ -747,13 +1028,46 @@ function initNotesCloud() {
       boardUpdatedAt: Number(meta.boardUpdatedAt) || 0,
       cameraUpdatedAt: Number(meta.cameraUpdatedAt) || 0,
       drawingsUpdatedAt: Number(meta.drawingsUpdatedAt) || 0,
-      lastSaved: Number(docData.clientUpdatedAt) || Date.now()
+      lastSaved: docUpdatedAtMs || Date.now()
     });
 
-    return { state: remoteState, meta, docData };
+    const updatedAtMs = getWorkspaceLastModifiedMs(remoteState, docUpdatedAtMs);
+    return { state: remoteState, meta, docData, updatedAtMs };
   }
 
-  async function writeBoardToFirestore(uid, localState, knownMetaDoc = null) {
+  async function readCachedFirestoreBoard(uid) {
+    if (!deps?.firebaseMod?.db || !uid) return null;
+    try {
+      const { getDoc } = deps.firestoreSdk;
+      const snap = await getDoc(getMetaRef(uid));
+      if (!snap.exists()) return null;
+      return await readRemoteBoardFromMetaSnap(uid, snap, { preferServer: false });
+    } catch {
+      return null;
+    }
+  }
+
+  async function verifyRemoteBoardSaved(uid, expectedChecksum) {
+    const { getDocFromServer } = deps.firestoreSdk;
+    const metaSnap = await getDocFromServer(getMetaRef(uid));
+    if (!metaSnap.exists()) {
+      throw new Error("CLOUD_VERIFICATION_FAILED");
+    }
+    const verified = await readRemoteBoardFromMetaSnap(uid, metaSnap, {
+      preferServer: true,
+      strictServer: true
+    });
+    if (
+      !verified ||
+      verified.meta?.checksum !== expectedChecksum ||
+      computeBoardChecksum(verified.state) !== expectedChecksum
+    ) {
+      throw new Error("CLOUD_VERIFICATION_FAILED");
+    }
+    return verified;
+  }
+
+  async function writeBoardToFirestore(uid, localState, knownMetaDoc = null, { skipLiveSyncCheck = false } = {}) {
     const { db } = deps.firebaseMod;
     const { getDocFromServer, getDocs, query, serverTimestamp, where, writeBatch } = deps.firestoreSdk;
     const appStatesCol = getAppStatesCol(uid);
@@ -903,11 +1217,13 @@ function initNotesCloud() {
     lastSyncedAt = Date.now();
     writeJson(watermarkKey(uid), buildSyncWatermark(norm));
 
-    const currentLiveChecksum = computeBoardChecksum(wb.getState());
-    if (currentLiveChecksum === checksum) {
-      wb.clearDirtyFlags();
-    } else {
-      scheduleCloudSync(CONTENT_SYNC_DEBOUNCE_MS);
+    if (!skipLiveSyncCheck) {
+      const currentLiveChecksum = computeBoardChecksum(wb.getState());
+      if (currentLiveChecksum === checksum) {
+        wb.clearDirtyFlags();
+      } else {
+        scheduleCloudSync(CONTENT_SYNC_DEBOUNCE_MS);
+      }
     }
 
     remoteKnownDoc = {
@@ -916,7 +1232,13 @@ function initNotesCloud() {
       revision: nextMetaRev,
       clientUpdatedAt: now
     };
-    return { docData: remoteKnownDoc, meta: metaBase };
+    remoteLoadedSnapshot = {
+      state: norm,
+      meta: metaBase,
+      docData: remoteKnownDoc,
+      updatedAtMs: getWorkspaceLastModifiedMs(norm, now)
+    };
+    return { docData: remoteKnownDoc, meta: metaBase, state: norm };
   }
 
   function scheduleCloudSync(delayMs = CONTENT_SYNC_DEBOUNCE_MS) {
@@ -937,22 +1259,29 @@ function initNotesCloud() {
       updateCloudUi("offline");
       return false;
     }
-    if (syncInFlight) return syncInFlight;
 
     const uid = activeUid;
     const gen = sessionGeneration;
 
+    while (syncInFlight) {
+      if (syncInFlightMeta?.uid === uid && syncInFlightMeta?.gen === gen) {
+        return syncInFlight;
+      }
+      await syncInFlight.catch(() => {});
+      if (gen !== sessionGeneration || activeUid !== uid) return false;
+    }
+
+    syncInFlightMeta = { uid, gen };
     syncInFlight = (async () => {
       clearTimeout(cloudSyncTimer);
       cloudSyncTimer = null;
       wb.flushLocalSave();
 
-      const pendingGuest = readJson(pendingGuestKey(uid), null);
       const localState = wb.getState();
       const dirty = wb.getDirtyFlags();
       const localChecksum = computeBoardChecksum(localState);
 
-      if (!forceFetch && !hasAnyDirty(dirty) && !pendingGuest && localChecksum === lastCloudChecksum) {
+      if (!forceFetch && !hasAnyDirty(dirty) && localChecksum === lastCloudChecksum) {
         updateCloudUi("saved");
         return true;
       }
@@ -968,34 +1297,13 @@ function initNotesCloud() {
       if (gen !== sessionGeneration || activeUid !== uid) return false;
 
       remoteKnownDoc = remoteLoaded ? remoteLoaded.docData : null;
+      remoteLoadedSnapshot = remoteLoaded || null;
 
       let workingLocal = localState;
-      let workingDirty = { ...dirty };
+      const workingDirty = { ...dirty };
       let totalConflicts = 0;
 
-      if (pendingGuest && typeof pendingGuest === "object") {
-        const guestNorm = normalizeWhiteboardState(pendingGuest);
-        const guestMerge = mergeWhiteboardStates({
-          localState: guestNorm,
-          remoteState: remoteLoaded ? remoteLoaded.state : workingLocal,
-          isGuestMigration: true
-        });
-        const secondMerge = remoteLoaded
-          ? mergeWhiteboardStates({
-              localState: workingLocal,
-              remoteState: guestMerge.merged,
-              syncWatermark: readJson(watermarkKey(uid), null),
-              dirtyFlags: workingDirty,
-              isGuestMigration: false
-            })
-          : { merged: guestMerge.merged, needsCloudPush: true, conflictCount: 0 };
-
-        workingLocal = secondMerge.merged;
-        workingDirty = { notes: true, drawings: true, board: true, camera: true };
-        totalConflicts += guestMerge.conflictCount + secondMerge.conflictCount;
-        wb.applyRemoteMerge(workingLocal, { dirty: workingDirty });
-        removeKey(pendingGuestKey(uid));
-      } else if (remoteLoaded && !workingLocal.hasUserEdits && !hasAnyDirty(workingDirty)) {
+      if (remoteLoaded && !workingLocal.hasUserEdits && !hasAnyDirty(workingDirty)) {
         wb.applyRemoteMerge(remoteLoaded.state, {
           dirty: { notes: false, drawings: false, board: false, camera: false }
         });
@@ -1012,8 +1320,7 @@ function initNotesCloud() {
           localState: workingLocal,
           remoteState: remoteLoaded.state,
           syncWatermark: watermark,
-          dirtyFlags: workingDirty,
-          isGuestMigration: false
+          dirtyFlags: workingDirty
         });
         totalConflicts += mergeResult.conflictCount;
         const mergedChecksum = computeBoardChecksum(mergeResult.merged);
@@ -1037,8 +1344,10 @@ function initNotesCloud() {
           }
           return true;
         }
-      } else if (!workingLocal.hasUserEdits && !hasAnyDirty(workingDirty)) {
-        updateCloudUi("saved", "Signed in. Any changes you make will sync across devices.");
+      } else if (!workingLocal.hasUserEdits && !workingDirty.notes && !workingDirty.drawings && !workingDirty.board) {
+        // Keep new/empty account completely clean; do not create a cloud doc just for camera panning.
+        if (workingDirty.camera) wb.clearDirtyFlags();
+        updateCloudUi("saved", "Signed in. Your board is empty; any changes you make will sync across devices.");
         return true;
       }
 
@@ -1072,6 +1381,7 @@ function initNotesCloud() {
       return false;
     } finally {
       syncInFlight = null;
+      syncInFlightMeta = null;
       if (pendingSnapshotRecheck) {
         pendingSnapshotRecheck = false;
         if (activeUid === uid && gen === sessionGeneration && isOnline()) {
@@ -1104,7 +1414,9 @@ function initNotesCloud() {
         if (!snap.exists()) {
           if (!snap.metadata.fromCache) {
             remoteKnownDoc = null;
-            if (hasAnyDirty(wb.getDirtyFlags()) || readJson(pendingGuestKey(uid), null)) {
+            remoteLoadedSnapshot = null;
+            const d = wb.getDirtyFlags();
+            if (d.notes || d.drawings || d.board) {
               scheduleCloudSync(150);
             }
           }
@@ -1133,9 +1445,10 @@ function initNotesCloud() {
         }
 
         const currentChecksum = computeBoardChecksum(wb.getState());
-        if (parsedMeta.checksum === lastAppliedRemoteChecksum || parsedMeta.checksum === currentChecksum) {
-          if (parsedMeta.checksum === currentChecksum && !hasAnyDirty(wb.getDirtyFlags())) {
+        if (parsedMeta.checksum === currentChecksum) {
+          if (!hasAnyDirty(wb.getDirtyFlags())) {
             lastCloudChecksum = parsedMeta.checksum;
+            lastAppliedRemoteChecksum = parsedMeta.checksum;
             lastSyncedAt = Date.now();
             writeJson(watermarkKey(uid), buildSyncWatermark(wb.getState()));
             updateCloudUi("saved");
@@ -1165,15 +1478,19 @@ function initNotesCloud() {
             }, 280);
             return;
           }
+          remoteLoadedSnapshot = loaded;
           lastAppliedRemoteChecksum = loaded.meta.checksum;
+          if (transferDialog?.open && transferModalState.mode === "conflict" && !transferModalState.busy) {
+            transferModalState.remoteLoaded = loaded;
+            populateCloudSummary(loaded, resolveUsername(activeUser, activeProfile));
+          }
 
           const currentDirty = wb.getDirtyFlags();
           const mergeResult = mergeWhiteboardStates({
             localState: wb.getState(),
             remoteState: loaded.state,
             syncWatermark: readJson(watermarkKey(uid), null),
-            dirtyFlags: currentDirty,
-            isGuestMigration: false
+            dirtyFlags: currentDirty
           });
 
           wb.applyRemoteMerge(mergeResult.merged, {
@@ -1213,6 +1530,658 @@ function initNotesCloud() {
       }
     );
   }
+
+  function setTransferStatus(message = "", tone = "neutral") {
+    if (!transferStatusEl) return;
+    transferStatusEl.textContent = message;
+    transferStatusEl.dataset.tone = tone;
+  }
+
+  function setTransferDialogBusy(busy, activeButton = null, busyLabel = "Please wait…") {
+    transferModalState.busy = Boolean(busy);
+    if (!transferDialog) return;
+    transferDialog.querySelectorAll("button").forEach((btn) => {
+      if (!btn.dataset.idleHtml) {
+        btn.dataset.idleHtml = btn.innerHTML;
+      }
+      btn.disabled = Boolean(busy);
+      if (busy && activeButton && btn === activeButton) {
+        btn.textContent = busyLabel;
+      } else if (!busy && btn.dataset.idleHtml) {
+        btn.innerHTML = btn.dataset.idleHtml;
+      }
+    });
+  }
+
+  function setTransferView(viewName) {
+    transferModalState.view = viewName;
+    if (transferViewEmpty) transferViewEmpty.hidden = viewName !== "empty";
+    if (transferViewConflict) transferViewConflict.hidden = viewName !== "conflict";
+    if (transferViewConfirmReplace) transferViewConfirmReplace.hidden = viewName !== "confirm-replace";
+    if (transferViewConfirmDiscard) transferViewConfirmDiscard.hidden = viewName !== "confirm-discard";
+    if (transferViewRestoreBackup) transferViewRestoreBackup.hidden = viewName !== "restore-backup";
+
+    const focusTargets = {
+      empty: transferKeepLocalBtn,
+      conflict: transferCancelBtn,
+      "confirm-replace": transferReplaceBackBtn,
+      "confirm-discard": transferDiscardKeepBtn,
+      "restore-backup": transferRestoreCancelBtn
+    };
+    const target = focusTargets[viewName];
+    if (target) {
+      requestAnimationFrame(() => target.focus());
+    }
+  }
+
+  function closeTransferDialog() {
+    if (!transferDialog) return;
+    setTransferDialogBusy(false);
+    setTransferStatus("", "neutral");
+    transferModalState = {
+      mode: null,
+      view: null,
+      uid: null,
+      gen: 0,
+      guestCandidate: null,
+      remoteLoaded: null,
+      backupRecord: null,
+      busy: false
+    };
+    if (transferDialog.open) {
+      transferDialog.close();
+    }
+  }
+
+  function populateGuestSummary(guestCandidate) {
+    const guestTs = getWorkspaceLastModifiedMs(guestCandidate.state);
+    if (transferGuestDate) {
+      transferGuestDate.textContent = formatWorkspaceDate(guestTs);
+    }
+    if (transferGuestCounts) {
+      transferGuestCounts.textContent = formatWorkspaceSummary(guestCandidate.state);
+    }
+  }
+
+  function populateCloudSummary(remoteLoaded, username) {
+    if (transferCloudLabel) {
+      transferCloudLabel.textContent = username
+        ? `Cloud workspace (@${username})`
+        : "Existing cloud workspace";
+    }
+    if (transferCloudDate) {
+      transferCloudDate.textContent = formatWorkspaceDate(remoteLoaded?.updatedAtMs || 0);
+    }
+    if (transferCloudCounts) {
+      transferCloudCounts.textContent = remoteLoaded?.state
+        ? formatWorkspaceSummary(remoteLoaded.state)
+        : "";
+    }
+  }
+
+  function openEmptyCloudTransferDialog(uid, gen, guestCandidate) {
+    if (!transferDialog || !activeUser || activeUid !== uid || gen !== sessionGeneration) return;
+    const username = resolveUsername(activeUser, activeProfile);
+    setTransferDialogBusy(false);
+    setTransferStatus("", "neutral");
+
+    transferModalState = {
+      mode: "empty",
+      view: "empty",
+      uid,
+      gen,
+      guestCandidate,
+      remoteLoaded: null,
+      backupRecord: null,
+      busy: false
+    };
+
+    if (transferEyebrow) transferEyebrow.textContent = `Account @${username}`;
+    if (transferTitle) {
+      transferTitle.textContent = "Would you like to save your guest workspace to your account?";
+    }
+    if (transferSubtitle) {
+      transferSubtitle.textContent =
+        "You have notes or drawings saved in guest mode on this browser, and your cloud account does not have an Infinite Board yet.";
+    }
+    if (transferSummary) transferSummary.hidden = false;
+    if (transferGuestCard) transferGuestCard.hidden = false;
+    if (transferCloudCard) transferCloudCard.hidden = true;
+    populateGuestSummary(guestCandidate);
+    setTransferView("empty");
+
+    if (authDialog?.open) authDialog.close();
+    if (!transferDialog.open) {
+      transferDialog.showModal();
+    }
+  }
+
+  function openConflictResolutionDialog(uid, gen, guestCandidate, remoteLoaded) {
+    if (!transferDialog || !activeUser || activeUid !== uid || gen !== sessionGeneration) return;
+    const username = resolveUsername(activeUser, activeProfile);
+    setTransferDialogBusy(false);
+    setTransferStatus("", "neutral");
+
+    transferModalState = {
+      mode: "conflict",
+      view: "conflict",
+      uid,
+      gen,
+      guestCandidate,
+      remoteLoaded,
+      backupRecord: null,
+      busy: false
+    };
+
+    if (transferEyebrow) transferEyebrow.textContent = `Account @${username}`;
+    if (transferTitle) {
+      transferTitle.textContent = "Your account already has an Infinite Board";
+    }
+    if (transferSubtitle) {
+      transferSubtitle.textContent =
+        "Choose how to handle your local guest workspace. Replacing the cloud workspace will overwrite your existing cloud board (a recoverable backup will be created first). Workspaces are never merged automatically.";
+    }
+    if (transferSummary) transferSummary.hidden = false;
+    if (transferGuestCard) transferGuestCard.hidden = false;
+    if (transferCloudCard) transferCloudCard.hidden = false;
+    populateGuestSummary(guestCandidate);
+    populateCloudSummary(remoteLoaded, username);
+    setTransferView("conflict");
+
+    if (authDialog?.open) authDialog.close();
+    if (!transferDialog.open) {
+      transferDialog.showModal();
+    }
+  }
+
+  async function openRestoreCloudBackupDialog() {
+    if (!transferDialog || !activeUid || !activeUser) return;
+    const uid = activeUid;
+    const gen = sessionGeneration;
+    const username = resolveUsername(activeUser, activeProfile);
+    const backup = await readRecoverableCloudBackup(uid);
+
+    if (gen !== sessionGeneration || activeUid !== uid) return;
+    if (!backup || !backup.state) {
+      removeKey(backupMetaKey(uid));
+      if (activeHasRecoverableBackupUid === uid) activeHasRecoverableBackupUid = null;
+      updateCloudUi(cloudStatusStateGuess());
+      wb.showNotice("No recoverable cloud backup was found in this browser.");
+      return;
+    }
+
+    setTransferDialogBusy(false);
+    setTransferStatus("", "neutral");
+
+    transferModalState = {
+      mode: "restore-backup",
+      view: "restore-backup",
+      uid,
+      gen,
+      guestCandidate: null,
+      remoteLoaded: remoteLoadedSnapshot,
+      backupRecord: backup,
+      busy: false
+    };
+
+    if (transferEyebrow) transferEyebrow.textContent = `Account @${username}`;
+    if (transferTitle) transferTitle.textContent = "Restore backed-up cloud workspace";
+    if (transferSubtitle) {
+      transferSubtitle.textContent =
+        "Restore the cloud board backup that was saved before your previous replacement.";
+    }
+    if (transferSummary) transferSummary.hidden = true;
+    if (transferRestoreDesc) {
+      const backupDate = formatWorkspaceDate(backup.backedUpAt || backup.updatedAtMs);
+      const summary = formatWorkspaceSummary(backup.state);
+      transferRestoreDesc.textContent =
+        `Backup saved on ${backupDate} (${summary}). Restoring will replace your current cloud board for @${username}.`;
+    }
+    setTransferView("restore-backup");
+
+    if (authDialog?.open) authDialog.close();
+    if (!transferDialog.open) {
+      transferDialog.showModal();
+    }
+  }
+
+  function handleDeferGuestDecision(noticeText = "") {
+    if (transferModalState.busy) return;
+    const { uid, gen, guestCandidate } = transferModalState;
+    if (uid && uid === activeUid && gen === sessionGeneration && guestCandidate?.state) {
+      setDeferredGuestChecksum(uid, computeBoardChecksum(guestCandidate.state));
+    }
+    closeTransferDialog();
+    updateCloudUi(cloudStatusStateGuess());
+    if (noticeText) {
+      wb.showNotice(noticeText);
+    }
+  }
+
+  async function maybePromptGuestTransfer({ forcePrompt = false } = {}) {
+    if (!activeUid || !activeUser || !deps?.firebaseMod?.db) return;
+    const uid = activeUid;
+    const gen = sessionGeneration;
+    const guestCandidate = wb.readGuestTransferCandidate();
+
+    if (!guestCandidate || !guestCandidate.hasUserEdits) {
+      updateCloudUi(cloudStatusStateGuess());
+      return;
+    }
+
+    if (!isOnline()) {
+      updateCloudUi(cloudStatusStateGuess());
+      if (forcePrompt) {
+        wb.showNotice("Reconnect to the internet to review or transfer your guest workspace.");
+      }
+      return;
+    }
+
+    const guestChecksum = computeBoardChecksum(guestCandidate.state);
+    if (!forcePrompt && getDeferredGuestChecksum(uid) === guestChecksum) {
+      updateCloudUi(cloudStatusStateGuess());
+      return;
+    }
+
+    try {
+      const { getDocFromServer } = deps.firestoreSdk;
+      const metaSnap = await getDocFromServer(getMetaRef(uid));
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      if (!metaSnap.exists()) {
+        remoteKnownDoc = null;
+        remoteLoadedSnapshot = null;
+        openEmptyCloudTransferDialog(uid, gen, guestCandidate);
+        return;
+      }
+
+      const remoteLoaded = await readRemoteBoardFromMetaSnap(uid, metaSnap, {
+        preferServer: true,
+        strictServer: true
+      });
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      remoteKnownDoc = remoteLoaded?.docData || metaSnap.data();
+      remoteLoadedSnapshot = remoteLoaded;
+      openConflictResolutionDialog(uid, gen, guestCandidate, remoteLoaded);
+    } catch (err) {
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      if (forcePrompt) {
+        wb.showNotice(
+          isOfflineError(err)
+            ? "You are offline. Reconnect to transfer your guest workspace."
+            : formatSyncErrorMessage(err)
+        );
+      }
+    }
+  }
+
+  async function runSaveGuestToEmptyCloud() {
+    if (transferModalState.busy) return;
+    const { uid, gen } = transferModalState;
+    if (!uid || uid !== activeUid || gen !== sessionGeneration) {
+      closeTransferDialog();
+      return;
+    }
+
+    const liveGuest = wb.readGuestTransferCandidate();
+    if (!liveGuest || !liveGuest.hasUserEdits) {
+      closeTransferDialog();
+      updateCloudUi(cloudStatusStateGuess());
+      wb.showNotice("No local guest workspace was found to transfer.");
+      return;
+    }
+
+    if (!isOnline()) {
+      setTransferStatus("You are offline. Reconnect to save your guest workspace to your account.", "error");
+      return;
+    }
+
+    const guestSnapshot = normalizeWhiteboardState(liveGuest.state);
+    const expectedChecksum = computeBoardChecksum(guestSnapshot);
+    const username = resolveUsername(activeUser, activeProfile);
+
+    setTransferDialogBusy(true, transferSaveBtn, "Saving to cloud…");
+    setTransferStatus("Checking account status and uploading workspace…", "neutral");
+
+    try {
+      const { getDocFromServer } = deps.firestoreSdk;
+      const metaSnap = await getDocFromServer(getMetaRef(uid));
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      // Safety check: if a cloud board was created concurrently, switch to conflict resolution instead of overwriting.
+      if (metaSnap.exists()) {
+        const latestRemote = await readRemoteBoardFromMetaSnap(uid, metaSnap, {
+          preferServer: true,
+          strictServer: true
+        });
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        remoteKnownDoc = latestRemote?.docData || metaSnap.data();
+        remoteLoadedSnapshot = latestRemote;
+        setTransferDialogBusy(false);
+        openConflictResolutionDialog(uid, gen, liveGuest, latestRemote);
+        setTransferStatus(
+          "An existing cloud workspace was detected on your account. Please choose how to resolve the conflict.",
+          "error"
+        );
+        return;
+      }
+
+      await writeBoardToFirestore(uid, guestSnapshot, null, { skipLiveSyncCheck: true });
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      const verified = await verifyRemoteBoardSaved(uid, expectedChecksum);
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      remoteKnownDoc = verified.docData;
+      remoteLoadedSnapshot = verified;
+      lastCloudChecksum = expectedChecksum;
+      lastAppliedRemoteChecksum = expectedChecksum;
+      lastSyncedAt = Date.now();
+      writeJson(watermarkKey(uid), buildSyncWatermark(verified.state));
+
+      wb.switchScope(uid, verified.state, {
+        resetHistory: true,
+        dirty: { notes: false, drawings: false, board: false, camera: false }
+      });
+      wb.clearGuestWorkspace();
+      clearDeferredGuestChecksum(uid);
+      closeTransferDialog();
+      updateCloudUi("saved");
+      wb.showNotice(`Guest workspace saved to @${username}`);
+    } catch (err) {
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      setTransferDialogBusy(false);
+      setTransferStatus(
+        isOfflineError(err)
+          ? "Connection lost during upload. Your guest workspace is safely preserved locally; try again when online."
+          : `${formatSyncErrorMessage(err)} Your guest workspace remains untouched locally.`,
+        "error"
+      );
+    }
+  }
+
+  async function runReplaceCloudWithGuest() {
+    if (transferModalState.busy) return;
+    const { uid, gen } = transferModalState;
+    if (!uid || uid !== activeUid || gen !== sessionGeneration) {
+      closeTransferDialog();
+      return;
+    }
+
+    const liveGuest = wb.readGuestTransferCandidate();
+    if (!liveGuest || !liveGuest.hasUserEdits) {
+      closeTransferDialog();
+      updateCloudUi(cloudStatusStateGuess());
+      wb.showNotice("No local guest workspace was found. Your cloud workspace was not changed.");
+      return;
+    }
+
+    if (!isOnline()) {
+      setTransferStatus("You are offline. Reconnect to back up and replace your cloud workspace.", "error");
+      return;
+    }
+
+    const guestSnapshot = normalizeWhiteboardState(liveGuest.state);
+    const expectedChecksum = computeBoardChecksum(guestSnapshot);
+    const username = resolveUsername(activeUser, activeProfile);
+
+    setTransferDialogBusy(true, transferReplaceConfirmBtn, "Creating backup & replacing…");
+    setTransferStatus("Creating recoverable backup of your existing cloud workspace…", "neutral");
+
+    try {
+      const { getDocFromServer } = deps.firestoreSdk;
+      const metaSnap = await getDocFromServer(getMetaRef(uid));
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      let latestRemote = transferModalState.remoteLoaded;
+      if (metaSnap.exists()) {
+        latestRemote = await readRemoteBoardFromMetaSnap(uid, metaSnap, {
+          preferServer: true,
+          strictServer: true
+        });
+      }
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      if (latestRemote?.state) {
+        await saveRecoverableCloudBackup(uid, username, latestRemote);
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+      }
+
+      setTransferStatus("Uploading guest workspace to your account and verifying…", "neutral");
+      await writeBoardToFirestore(uid, guestSnapshot, latestRemote?.docData || null, {
+        skipLiveSyncCheck: true
+      });
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      const verified = await verifyRemoteBoardSaved(uid, expectedChecksum);
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      remoteKnownDoc = verified.docData;
+      remoteLoadedSnapshot = verified;
+      lastCloudChecksum = expectedChecksum;
+      lastAppliedRemoteChecksum = expectedChecksum;
+      lastSyncedAt = Date.now();
+      writeJson(watermarkKey(uid), buildSyncWatermark(verified.state));
+
+      wb.switchScope(uid, verified.state, {
+        resetHistory: true,
+        dirty: { notes: false, drawings: false, board: false, camera: false }
+      });
+      wb.clearGuestWorkspace();
+      clearDeferredGuestChecksum(uid);
+      closeTransferDialog();
+      updateCloudUi("saved");
+      wb.showNotice(`Replaced cloud board with guest workspace · Backup saved for @${username}`);
+    } catch (err) {
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      setTransferDialogBusy(false);
+      const errMsg = err?.message === "BACKUP_VERIFICATION_FAILED"
+        ? "Could not verify the backup of your existing cloud board. Replacement aborted; both workspaces are untouched."
+        : isOfflineError(err)
+          ? "Connection lost while replacing the cloud workspace. Your guest workspace is preserved locally."
+          : `${formatSyncErrorMessage(err)} Your guest workspace is preserved locally.`;
+      setTransferStatus(errMsg, "error");
+    }
+  }
+
+  async function runDiscardGuestKeepCloud() {
+    if (transferModalState.busy) return;
+    const { uid, gen, remoteLoaded } = transferModalState;
+    if (!uid || uid !== activeUid || gen !== sessionGeneration) {
+      closeTransferDialog();
+      return;
+    }
+
+    setTransferDialogBusy(true, transferDiscardConfirmBtn, "Applying…");
+    try {
+      let cloudData = remoteLoaded || remoteLoadedSnapshot;
+      if (!cloudData && isOnline()) {
+        const { getDocFromServer } = deps.firestoreSdk;
+        const snap = await getDocFromServer(getMetaRef(uid));
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        if (snap.exists()) {
+          cloudData = await readRemoteBoardFromMetaSnap(uid, snap, { preferServer: true });
+        }
+      }
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      if (cloudData?.state) {
+        remoteKnownDoc = cloudData.docData;
+        remoteLoadedSnapshot = cloudData;
+        lastCloudChecksum = cloudData.meta.checksum;
+        lastAppliedRemoteChecksum = cloudData.meta.checksum;
+        writeJson(watermarkKey(uid), buildSyncWatermark(cloudData.state));
+        wb.switchScope(uid, cloudData.state, {
+          resetHistory: true,
+          dirty: { notes: false, drawings: false, board: false, camera: false }
+        });
+      }
+
+      wb.clearGuestWorkspace();
+      clearDeferredGuestChecksum(uid);
+      closeTransferDialog();
+      updateCloudUi(cloudStatusStateGuess());
+      wb.showNotice("Kept cloud workspace · Local guest workspace discarded");
+    } catch (err) {
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      setTransferDialogBusy(false);
+      setTransferStatus(formatSyncErrorMessage(err), "error");
+    }
+  }
+
+  async function runRestoreCloudBackup() {
+    if (transferModalState.busy) return;
+    const { uid, gen, backupRecord } = transferModalState;
+    if (!uid || uid !== activeUid || gen !== sessionGeneration || !backupRecord?.state) {
+      closeTransferDialog();
+      return;
+    }
+
+    if (!isOnline()) {
+      setTransferStatus("You are offline. Reconnect to restore your backed-up cloud workspace.", "error");
+      return;
+    }
+
+    const restoreState = normalizeWhiteboardState({ ...backupRecord.state, hasUserEdits: true });
+    const expectedChecksum = computeBoardChecksum(restoreState);
+
+    setTransferDialogBusy(true, transferRestoreConfirmBtn, "Restoring backup…");
+    setTransferStatus("Uploading cloud backup and verifying…", "neutral");
+
+    try {
+      const { getDocFromServer } = deps.firestoreSdk;
+      const metaSnap = await getDocFromServer(getMetaRef(uid));
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      const currentMetaDoc = metaSnap.exists() ? metaSnap.data() : null;
+
+      await writeBoardToFirestore(uid, restoreState, currentMetaDoc, { skipLiveSyncCheck: true });
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      const verified = await verifyRemoteBoardSaved(uid, expectedChecksum);
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+
+      remoteKnownDoc = verified.docData;
+      remoteLoadedSnapshot = verified;
+      lastCloudChecksum = expectedChecksum;
+      lastAppliedRemoteChecksum = expectedChecksum;
+      lastSyncedAt = Date.now();
+      writeJson(watermarkKey(uid), buildSyncWatermark(verified.state));
+
+      wb.switchScope(uid, verified.state, {
+        resetHistory: true,
+        dirty: { notes: false, drawings: false, board: false, camera: false }
+      });
+      closeTransferDialog();
+      updateCloudUi("saved");
+      wb.showNotice("Restored previous cloud workspace backup");
+    } catch (err) {
+      if (gen !== sessionGeneration || activeUid !== uid) return;
+      setTransferDialogBusy(false);
+      setTransferStatus(formatSyncErrorMessage(err), "error");
+    }
+  }
+
+  transferDialog?.addEventListener("cancel", (event) => {
+    if (transferModalState.busy) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    handleDeferGuestDecision("Kept guest workspace locally");
+  });
+
+  transferDialog?.addEventListener("close", () => {
+    transferDialog.returnValue = "";
+  });
+
+  transferCloseBtn?.addEventListener("click", () => {
+    handleDeferGuestDecision("Kept guest workspace locally");
+  });
+
+  transferSaveBtn?.addEventListener("click", () => {
+    runSaveGuestToEmptyCloud();
+  });
+
+  transferKeepLocalBtn?.addEventListener("click", () => {
+    handleDeferGuestDecision("Guest workspace kept locally in this browser");
+  });
+
+  transferDownloadBtn?.addEventListener("click", async () => {
+    if (transferModalState.busy) return;
+    const { uid, gen } = transferModalState;
+    const username = resolveUsername(activeUser, activeProfile);
+
+    try {
+      let cloudData = transferModalState.remoteLoaded;
+      if (!cloudData && uid && isOnline()) {
+        setTransferDialogBusy(true, transferDownloadBtn, "Preparing download…");
+        const { getDocFromServer } = deps.firestoreSdk;
+        const snap = await getDocFromServer(getMetaRef(uid));
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        if (snap.exists()) {
+          cloudData = await readRemoteBoardFromMetaSnap(uid, snap, {
+            preferServer: true,
+            strictServer: true
+          });
+          transferModalState.remoteLoaded = cloudData;
+        }
+        setTransferDialogBusy(false);
+      }
+      if (!cloudData?.state) {
+        setTransferStatus("Could not load cloud workspace data for download.", "error");
+        return;
+      }
+      downloadWorkspaceJsonFile(cloudData.state, `infinite-board-cloud-backup-${username}`);
+      setTransferStatus("Existing cloud workspace downloaded (.json). You can now choose how to proceed.", "success");
+    } catch (err) {
+      setTransferDialogBusy(false);
+      setTransferStatus(formatSyncErrorMessage(err), "error");
+    }
+  });
+
+  transferReplaceBtn?.addEventListener("click", () => {
+    if (transferModalState.busy) return;
+    setTransferStatus("", "neutral");
+    setTransferView("confirm-replace");
+  });
+
+  transferReplaceBackBtn?.addEventListener("click", () => {
+    if (transferModalState.busy) return;
+    setTransferStatus("", "neutral");
+    setTransferView("conflict");
+  });
+
+  transferReplaceConfirmBtn?.addEventListener("click", () => {
+    runReplaceCloudWithGuest();
+  });
+
+  transferKeepCloudBtn?.addEventListener("click", () => {
+    if (transferModalState.busy) return;
+    setTransferStatus("", "neutral");
+    setTransferView("confirm-discard");
+  });
+
+  transferDiscardKeepBtn?.addEventListener("click", () => {
+    handleDeferGuestDecision("Cloud workspace loaded · Guest workspace kept locally");
+  });
+
+  transferDiscardConfirmBtn?.addEventListener("click", () => {
+    runDiscardGuestKeepCloud();
+  });
+
+  transferCancelBtn?.addEventListener("click", () => {
+    handleDeferGuestDecision("Kept guest workspace locally · Decide later via Account menu");
+  });
+
+  transferRestoreCancelBtn?.addEventListener("click", () => {
+    if (transferModalState.busy) return;
+    closeTransferDialog();
+  });
+
+  transferRestoreConfirmBtn?.addEventListener("click", () => {
+    runRestoreCloudBackup();
+  });
 
   async function loadProfileSafely(user, gen, uid) {
     if (!isOnline()) {
@@ -1258,54 +2227,34 @@ function initNotesCloud() {
     activeUid = uid;
     activeProfile = null;
     remoteKnownDoc = null;
+    remoteLoadedSnapshot = null;
     lastCloudChecksum = "";
     lastAppliedRemoteChecksum = "";
+    lastSyncedAt = 0;
     pendingSnapshotRecheck = false;
 
     wb.setSessionHint(true);
     updateCloudUi(isOnline() ? "syncing" : "offline");
 
-    // Stage guest edits before switching scope so guest data is never lost or confused with UID data.
-    const guestCandidate = wb.readGuestMigrationCandidate();
-    let migratedGuestNotice = false;
-
-    if (guestCandidate && guestCandidate.hasUserEdits) {
-      const savedPending = writeJson(pendingGuestKey(uid), guestCandidate.state);
-      if (savedPending) {
-        wb.clearGuestWorkspace();
-        migratedGuestNotice = true;
-      }
-    } else if (guestCandidate && !guestCandidate.hasUserEdits) {
-      wb.clearGuestWorkspace();
-    }
-
-    // Load this UID's local cache (if any); stays empty until cloud fetch completes if new device.
+    // Leave local guest workspace completely untouched during sign-in; load this UID's cache or clean board.
     wb.switchScope(uid, null, { resetHistory: true });
 
-    const pendingOfflineGuest = readJson(pendingGuestKey(uid), null);
-    if (!isOnline() && pendingOfflineGuest) {
-      const localExisting = wb.getState();
-      const baseState = localExisting.notes.length > 0 || localExisting.hasUserEdits
-        ? localExisting
-        : null;
-      const mergedOffline = mergeWhiteboardStates({
-        localState: normalizeWhiteboardState(pendingOfflineGuest),
-        remoteState: baseState,
-        isGuestMigration: true
-      });
-      wb.applyRemoteMerge(mergedOffline.merged, {
-        dirty: { notes: true, drawings: true, board: true, camera: true }
-      });
+    if (!isOnline()) {
+      const localDirty = wb.getDirtyFlags();
+      if (!hasAnyDirty(localDirty)) {
+        const cachedCloud = await readCachedFirestoreBoard(uid);
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        if (cachedCloud?.state) {
+          remoteKnownDoc = cachedCloud.docData;
+          remoteLoadedSnapshot = cachedCloud;
+          wb.switchScope(uid, cachedCloud.state, {
+            resetHistory: true,
+            dirty: { notes: false, drawings: false, board: false, camera: false }
+          });
+        }
+      }
+      wb.notifyAuthBootReady();
     }
-
-    if (!isOnline() && wb.getState().notes.length === 0 && !wb.getState().hasUserEdits) {
-      wb.switchScope(uid, wb.createStarterState(), {
-        resetHistory: true,
-        dirty: { notes: false, drawings: false, board: false, camera: false }
-      });
-    }
-
-    wb.notifyAuthBootReady();
 
     try {
       const profile = await loadProfileSafely(user, gen, uid);
@@ -1318,30 +2267,44 @@ function initNotesCloud() {
 
     if (gen !== sessionGeneration || activeUid !== uid) return;
 
+    let initialSyncSucceeded = false;
     if (isOnline()) {
-      let initialSyncSucceeded = false;
       try {
         initialSyncSucceeded = await flushCloudSync({ forceFetch: true, throwOnError: true });
-      } catch {
-        // Error UI already surfaced by flushCloudSync; do NOT fall back to starter notes as if empty.
+      } catch (err) {
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        if (isOfflineError(err) && !hasAnyDirty(wb.getDirtyFlags())) {
+          const cachedCloud = await readCachedFirestoreBoard(uid);
+          if (gen !== sessionGeneration || activeUid !== uid) return;
+          if (cachedCloud?.state) {
+            remoteKnownDoc = cachedCloud.docData;
+            remoteLoadedSnapshot = cachedCloud;
+            wb.switchScope(uid, cachedCloud.state, {
+              resetHistory: true,
+              dirty: { notes: false, drawings: false, board: false, camera: false }
+            });
+          }
+        }
         initialSyncSucceeded = false;
       }
       if (gen !== sessionGeneration || activeUid !== uid) return;
-
-      if (initialSyncSucceeded && !remoteKnownDoc && wb.getState().notes.length === 0 && !wb.getState().hasUserEdits) {
-        wb.switchScope(uid, wb.createStarterState(), {
-          resetHistory: true,
-          dirty: { notes: false, drawings: false, board: false, camera: false }
-        });
-      }
+      wb.notifyAuthBootReady();
     }
 
     if (gen !== sessionGeneration || activeUid !== uid) return;
 
     attachRealtimeListener(uid, gen);
+    readRecoverableCloudBackup(uid)
+      .then((backup) => {
+        if (gen !== sessionGeneration || activeUid !== uid) return;
+        activeHasRecoverableBackupUid = backup?.state ? uid : null;
+        updateCloudUi(cloudStatusStateGuess());
+      })
+      .catch(() => {});
+    updateCloudUi(cloudStatusStateGuess());
 
-    if (migratedGuestNotice) {
-      wb.showNotice(`Migrated local notes to @${resolveUsername(user, activeProfile)}`);
+    if (initialSyncSucceeded) {
+      await maybePromptGuestTransfer({ forcePrompt: false });
     }
   }
 
@@ -1357,12 +2320,16 @@ function initNotesCloud() {
       unsubscribeSnapshot();
       unsubscribeSnapshot = null;
     }
+    closeTransferDialog();
+    activeHasRecoverableBackupUid = null;
     activeUser = null;
     activeProfile = null;
     activeUid = null;
     remoteKnownDoc = null;
+    remoteLoadedSnapshot = null;
     lastCloudChecksum = "";
     lastAppliedRemoteChecksum = "";
+    lastSyncedAt = 0;
   }
 
   async function handleSignOut() {
@@ -1377,13 +2344,18 @@ function initNotesCloud() {
 
     try {
       wb.flushLocalSave();
+      let syncedAll = false;
       if (uid && isOnline()) {
-        await flushCloudSync().catch(() => {});
+        syncedAll = await flushCloudSync().catch(() => false);
       }
+      const remainingDirty = hasAnyDirty(wb.getDirtyFlags());
       markSubdomainLoggedOut();
       await signOut(auth);
       clearSessionLoginMarker(uid);
       wb.setSessionHint(false);
+      if (uid && (!remainingDirty || syncedAll)) {
+        wb.clearUidWorkspaceCache(uid);
+      }
       teardownAuthenticatedSession();
       wb.switchScope("guest", null, { resetHistory: true });
       updateCloudUi("local");
@@ -1402,6 +2374,16 @@ function initNotesCloud() {
     syncNow() {
       if (activeUid) {
         flushCloudSync({ forceFetch: true }).catch(() => {});
+      }
+    },
+    reviewGuestWorkspace() {
+      if (activeUid) {
+        maybePromptGuestTransfer({ forcePrompt: true }).catch(() => {});
+      }
+    },
+    restoreCloudBackup() {
+      if (activeUid) {
+        openRestoreCloudBackupDialog().catch(() => {});
       }
     }
   });
@@ -1442,7 +2424,13 @@ function initNotesCloud() {
           })
           .catch(() => {});
       }
-      flushCloudSync({ forceFetch: true }).catch(() => {});
+      flushCloudSync({ forceFetch: true })
+        .then((ok) => {
+          if (ok && activeUid && !transferDialog?.open) {
+            maybePromptGuestTransfer({ forcePrompt: false }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     } else {
       updateCloudUi("local");
     }
@@ -1506,10 +2494,15 @@ function initNotesCloud() {
 
             if (isSigningOut) return;
 
-            const wasAuthenticated = Boolean(activeUid);
+            const prevUid = activeUid;
+            const wasAuthenticated = Boolean(prevUid);
+            const prevDirty = wasAuthenticated ? hasAnyDirty(wb.getDirtyFlags()) : false;
             teardownAuthenticatedSession();
             wb.setSessionHint(false);
             if (wasAuthenticated) {
+              if (prevUid && !prevDirty) {
+                wb.clearUidWorkspaceCache(prevUid);
+              }
               wb.switchScope("guest", null, { resetHistory: true });
             }
             wb.notifyAuthBootReady();

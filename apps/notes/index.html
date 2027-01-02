@@ -285,6 +285,14 @@
         <button type="button" class="account-action-btn" id="account-sync-now-btn">
           <span>Sync now</span>
         </button>
+        <button type="button" class="account-action-btn" id="account-review-guest-btn" hidden>
+          <span>Transfer guest workspace…</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button type="button" class="account-action-btn" id="account-restore-backup-btn" hidden>
+          <span>Restore cloud backup…</span>
+          <span aria-hidden="true">↺</span>
+        </button>
         <button type="button" class="account-action-btn is-danger" id="account-signout-btn">
           <span>Sign out</span>
         </button>
@@ -425,6 +433,118 @@
       </div>
 
       <p class="notes-auth-guest-note">Or close this window to continue using Infinite Board locally in guest mode.</p>
+    </div>
+  </dialog>
+
+  <!-- Guest-to-Cloud Transfer & Conflict Resolution Dialog -->
+  <dialog id="notes-transfer-dialog" class="notes-auth-dialog notes-transfer-dialog" closedby="none" aria-labelledby="notes-transfer-title">
+    <div class="notes-auth-card notes-transfer-card">
+      <div class="notes-auth-head">
+        <span class="notes-auth-eyebrow" id="notes-transfer-eyebrow">Workspace Transfer</span>
+        <button type="button" class="notes-auth-close" id="notes-transfer-close-btn" aria-label="Close workspace dialog">
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+      <h1 id="notes-transfer-title" class="notes-auth-title">Would you like to save your guest workspace to your account?</h1>
+      <p id="notes-transfer-subtitle" class="notes-auth-subtitle"></p>
+
+      <div id="notes-transfer-summary" class="notes-transfer-compare" hidden>
+        <div class="notes-transfer-meta-card" id="notes-transfer-guest-card">
+          <span class="notes-transfer-card-label">Guest workspace (this browser)</span>
+          <strong class="notes-transfer-card-date" id="notes-transfer-guest-date">Unknown</strong>
+          <span class="notes-transfer-card-counts" id="notes-transfer-guest-counts"></span>
+        </div>
+        <div class="notes-transfer-meta-card" id="notes-transfer-cloud-card" hidden>
+          <span class="notes-transfer-card-label" id="notes-transfer-cloud-label">Existing cloud workspace</span>
+          <strong class="notes-transfer-card-date" id="notes-transfer-cloud-date">Unknown</strong>
+          <span class="notes-transfer-card-counts" id="notes-transfer-cloud-counts"></span>
+        </div>
+      </div>
+
+      <p class="notes-transfer-status" id="notes-transfer-status" role="status" aria-live="polite" data-tone="neutral"></p>
+
+      <!-- View 1: Account has no existing cloud workspace -->
+      <div id="notes-transfer-view-empty" class="notes-transfer-actions" hidden>
+        <button type="button" class="notes-transfer-btn is-primary" id="notes-transfer-save-btn">
+          <span>Save guest workspace to my account</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button type="button" class="notes-transfer-btn" id="notes-transfer-keep-local-btn" autofocus>
+          <span>Keep my guest workspace locally</span>
+        </button>
+      </div>
+
+      <!-- View 2: Account already has a cloud workspace -->
+      <div id="notes-transfer-view-conflict" class="notes-transfer-actions" hidden>
+        <button type="button" class="notes-transfer-btn" id="notes-transfer-download-btn">
+          <span>Download existing cloud workspace (.json)</span>
+          <span aria-hidden="true">↓</span>
+        </button>
+        <button type="button" class="notes-transfer-btn is-warning" id="notes-transfer-replace-btn">
+          <span>Replace cloud workspace with guest workspace</span>
+          <span aria-hidden="true">→</span>
+        </button>
+        <button type="button" class="notes-transfer-btn" id="notes-transfer-keep-cloud-btn">
+          <span>Keep existing cloud workspace</span>
+        </button>
+        <button type="button" class="notes-transfer-btn is-subtle" id="notes-transfer-cancel-btn" autofocus>
+          <span>Cancel (decide later)</span>
+        </button>
+      </div>
+
+      <!-- View 3: Confirm Replace (creates recoverable backup first) -->
+      <div id="notes-transfer-view-confirm-replace" class="notes-transfer-confirm" hidden>
+        <div class="notes-transfer-callout is-warning" id="notes-transfer-replace-callout">
+          <strong>Overwrite existing cloud workspace?</strong>
+          <p>
+            A recoverable backup of your current cloud workspace will be saved in this browser and downloaded as a <code>.json</code> file before replacement. Your guest workspace will stay intact until the replacement is saved and verified.
+          </p>
+        </div>
+        <div class="notes-transfer-actions">
+          <button type="button" class="notes-transfer-btn" id="notes-transfer-replace-back-btn" autofocus>
+            <span>Back to options</span>
+          </button>
+          <button type="button" class="notes-transfer-btn is-danger" id="notes-transfer-replace-confirm-btn">
+            <span>Create backup &amp; replace cloud workspace</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- View 4: Confirm Keep Cloud & Discard Guest -->
+      <div id="notes-transfer-view-confirm-discard" class="notes-transfer-confirm" hidden>
+        <div class="notes-transfer-callout is-warning" id="notes-transfer-discard-callout">
+          <strong>Discard local guest workspace?</strong>
+          <p>
+            Your existing cloud workspace is already loaded. Confirming will permanently delete your local guest workspace from this browser, or choose Keep Locally to preserve it.
+          </p>
+        </div>
+        <div class="notes-transfer-actions">
+          <button type="button" class="notes-transfer-btn is-primary" id="notes-transfer-discard-keep-btn" autofocus>
+            <span>Keep guest workspace locally</span>
+          </button>
+          <button type="button" class="notes-transfer-btn is-danger" id="notes-transfer-discard-confirm-btn">
+            <span>Discard guest workspace</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- View 5: Restore Recoverable Cloud Backup -->
+      <div id="notes-transfer-view-restore-backup" class="notes-transfer-confirm" hidden>
+        <div class="notes-transfer-callout" id="notes-transfer-restore-callout">
+          <strong>Restore backed-up cloud workspace?</strong>
+          <p id="notes-transfer-restore-desc">
+            This will restore your saved cloud backup to your account and overwrite the current cloud board.
+          </p>
+        </div>
+        <div class="notes-transfer-actions">
+          <button type="button" class="notes-transfer-btn" id="notes-transfer-restore-cancel-btn" autofocus>
+            <span>Cancel</span>
+          </button>
+          <button type="button" class="notes-transfer-btn is-primary" id="notes-transfer-restore-confirm-btn">
+            <span>Restore backup to account</span>
+          </button>
+        </div>
+      </div>
     </div>
   </dialog>
 

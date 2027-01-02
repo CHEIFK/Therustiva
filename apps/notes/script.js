@@ -143,8 +143,11 @@
     state: 'local',
     label: 'Saved locally',
     detail: 'Your notes, checklists, and drawings are saved locally in this browser. Sign in or create a Therustiva account to sync across devices.',
-    lastSyncedAt: 0
+    lastSyncedAt: 0,
+    hasPendingGuestWorkspace: false,
+    hasRecoverableBackup: false
   };
+  let authBootPending = false;
   let externalAuthBridge = null;
   const localChangeListeners = new Set();
   const renderedNoteSigs = new Map();
@@ -236,8 +239,11 @@
   const accountSigninBtn = document.getElementById('account-signin-btn');
   const accountRegisterBtn = document.getElementById('account-register-btn');
   const accountSyncNowBtn = document.getElementById('account-sync-now-btn');
+  const accountReviewGuestBtn = document.getElementById('account-review-guest-btn');
+  const accountRestoreBackupBtn = document.getElementById('account-restore-backup-btn');
   const accountSignoutBtn = document.getElementById('account-signout-btn');
   const notesAuthDialog = document.getElementById('notes-auth-dialog');
+  const notesTransferDialog = document.getElementById('notes-transfer-dialog');
 
   const uid = () => 'n_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
   const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
@@ -362,6 +368,20 @@
     );
   }
 
+  function hasNonDefaultBoard(board) {
+    const b = board && typeof board === 'object' ? board : {};
+    const defB = defaultState().board;
+    return (
+      (b.surface && b.surface !== defB.surface) ||
+      (b.grid && b.grid !== defB.grid) ||
+      (typeof b.snap === 'boolean' && b.snap !== defB.snap) ||
+      (b.defaultColor && b.defaultColor !== defB.defaultColor) ||
+      (b.defaultFont && b.defaultFont !== defB.defaultFont) ||
+      (b.defaultFontSize && b.defaultFontSize !== defB.defaultFontSize) ||
+      (b.defaultMode && b.defaultMode !== defB.defaultMode)
+    );
+  }
+
   function normalizeLoadedState(parsed) {
     const base = defaultState();
     const deletedNotes = {};
@@ -372,16 +392,25 @@
         }
       }
     }
+    const rawNotes = Array.isArray(parsed.notes) ? parsed.notes.map(normalizeNote) : [];
+    const rawDrawings = Array.isArray(parsed.drawings)
+      ? parsed.drawings.filter(d => d && typeof d.d === 'string').slice(0, 20000)
+      : [];
+    const mergedBoard = Object.assign(base.board, parsed.board || {});
+    const hasAnyContent = rawNotes.length > 0 || rawDrawings.length > 0 || hasNonDefaultBoard(mergedBoard);
+    const inferredLegacyEdits =
+      parsed.hasUserEdits === undefined &&
+      hasAnyContent &&
+      !isUntouchedStarter(parsed);
+
     const normalized = {
       initialized: true,
-      notes: Array.isArray(parsed.notes) ? parsed.notes.map(normalizeNote) : [],
-      drawings: Array.isArray(parsed.drawings)
-        ? parsed.drawings.filter(d => d && typeof d.d === 'string').slice(0, 20000)
-        : [],
+      notes: rawNotes,
+      drawings: rawDrawings,
       deletedNotes,
-      board: Object.assign(base.board, parsed.board || {}),
+      board: mergedBoard,
       camera: Object.assign(base.camera, parsed.camera || {}),
-      hasUserEdits: parsed.hasUserEdits === true || !isUntouchedStarter(parsed),
+      hasUserEdits: parsed.hasUserEdits === true || inferredLegacyEdits,
       boardUpdatedAt: Number.isFinite(Number(parsed.boardUpdatedAt)) ? Number(parsed.boardUpdatedAt) : 0,
       cameraUpdatedAt: Number.isFinite(Number(parsed.cameraUpdatedAt)) ? Number(parsed.cameraUpdatedAt) : 0,
       drawingsUpdatedAt: Number.isFinite(Number(parsed.drawingsUpdatedAt)) ? Number(parsed.drawingsUpdatedAt) : 0,
@@ -487,6 +516,12 @@
     }
     if (accountPopGuestActions) accountPopGuestActions.hidden = isAuth;
     if (accountPopUserActions) accountPopUserActions.hidden = !isAuth;
+    if (accountReviewGuestBtn) {
+      accountReviewGuestBtn.hidden = !(isAuth && cloudStatus.hasPendingGuestWorkspace);
+    }
+    if (accountRestoreBackupBtn) {
+      accountRestoreBackupBtn.hidden = !(isAuth && cloudStatus.hasRecoverableBackup);
+    }
     if (accountSyncNowBtn) {
       accountSyncNowBtn.disabled = statusState === 'syncing' || navigator.onLine === false;
     }
@@ -520,12 +555,24 @@
   function persistNow({ fromRemote = false, triggerCloud = true } = {}) {
     clearTimeout(saveTimer);
     saveTimer = null;
+    if (authBootPending && activeScope === 'guest' && !fromRemote) {
+      return false;
+    }
     state.lastSaved = Date.now();
     const targetKey = scopeAreaKey(activeScope, 'whiteboard_v1');
     const saved = safeWriteJson(targetKey, state);
     if (!saved) {
-      menuStatusText.textContent = 'Storage full';
-      showToast('Offline storage is full. Export a JSON backup to free space.');
+      if (activeScope === 'guest') {
+        menuStatusText.textContent = 'Storage full';
+        showToast('Offline storage is full. Export a JSON backup to free space.');
+      } else {
+        updateSaveStatus(false);
+        const persistedCategory = lastChangedCategory;
+        lastChangedCategory = 'notes';
+        if (!fromRemote && triggerCloud) {
+          notifyLocalChange('persisted', persistedCategory);
+        }
+      }
       return false;
     }
     writeDirtyFlags(activeScope, dirtyFlags);
@@ -539,6 +586,7 @@
   }
 
   function scheduleSave(delay = 160, category = 'notes', opts = {}) {
+    if (authBootPending && activeScope === 'guest') return;
     markChanged(category, opts);
     updateSaveStatus(true);
     clearTimeout(saveTimer);
@@ -561,8 +609,10 @@
       if (legacyParsed && typeof legacyParsed === 'object' && Array.isArray(legacyParsed.notes)) {
         state = normalizeLoadedState(legacyParsed);
         dirtyFlags = { notes: false, drawings: false, board: false, camera: false };
-        // Preserve legacy guest data into scoped guest storage without deleting legacy key prematurely.
-        safeWriteJson(scopedKey, state);
+        if (!authBootPending) {
+          // Preserve legacy guest data into scoped guest storage without deleting legacy key prematurely.
+          safeWriteJson(scopedKey, state);
+        }
         return;
       }
       seedStarterNotes();
@@ -2808,6 +2858,18 @@
       externalAuthBridge.syncNow();
     }
   });
+  accountReviewGuestBtn?.addEventListener('click', () => {
+    closeAccountPopover();
+    if (externalAuthBridge && typeof externalAuthBridge.reviewGuestWorkspace === 'function') {
+      externalAuthBridge.reviewGuestWorkspace();
+    }
+  });
+  accountRestoreBackupBtn?.addEventListener('click', () => {
+    closeAccountPopover();
+    if (externalAuthBridge && typeof externalAuthBridge.restoreCloudBackup === 'function') {
+      externalAuthBridge.restoreCloudBackup();
+    }
+  });
   accountSignoutBtn?.addEventListener('click', () => {
     closeAccountPopover();
     handleSignOutRequest();
@@ -2851,7 +2913,7 @@
      Keyboard Shortcuts
      ------------------------------------------------------------- */
   window.addEventListener('keydown', e => {
-    if (notesAuthDialog?.open) return;
+    if (notesAuthDialog?.open || notesTransferDialog?.open) return;
     const tag = (document.activeElement && document.activeElement.tagName) || '';
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA';
 
@@ -2979,13 +3041,17 @@
   function clearAuthHydrating() {
     clearTimeout(authBootTimer);
     authBootTimer = null;
+    authBootPending = false;
     document.body.classList.remove('auth-hydrating');
   }
 
   try {
-    if (localStorage.getItem(SESSION_HINT_KEY) === '1') {
+    const hasSessionHint = localStorage.getItem(SESSION_HINT_KEY) === '1';
+    const hasSsoStateCookie = /(?:^|;\s*)therustiva_sso_state=([^;]+)/.test(document.cookie || '');
+    if (hasSessionHint || hasSsoStateCookie) {
+      authBootPending = true;
       document.body.classList.add('auth-hydrating');
-      authBootTimer = setTimeout(clearAuthHydrating, 650);
+      authBootTimer = setTimeout(clearAuthHydrating, 8000);
     }
   } catch {
     // Ignore storage access errors.
@@ -3003,7 +3069,7 @@
       return activeScope;
     },
     getState() {
-      return JSON.parse(JSON.stringify(state));
+      return structuredClone(state);
     },
     getDirtyFlags() {
       return { ...dirtyFlags };
@@ -3018,34 +3084,59 @@
     createStarterState() {
       return buildStarterState();
     },
+    createEmptyState() {
+      const empty = defaultState();
+      empty.camera = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2), zoom: 1 };
+      return empty;
+    },
     isInteracting() {
       return Boolean(activeDrag || activeResize || activeStroke || activePan || eraserGesture);
     },
-    readGuestMigrationCandidate() {
+    readGuestTransferCandidate() {
       const guestKey = scopeAreaKey('guest', 'whiteboard_v1');
       const guestRaw = safeReadJson(guestKey, null);
       if (guestRaw && typeof guestRaw === 'object' && Array.isArray(guestRaw.notes)) {
+        const norm = normalizeLoadedState(guestRaw);
+        const hasContent =
+          norm.notes.length > 0 ||
+          norm.drawings.length > 0 ||
+          hasNonDefaultBoard(norm.board);
         return {
-          state: normalizeLoadedState(guestRaw),
+          state: norm,
           sourceKey: guestKey,
-          hasUserEdits: !isUntouchedStarter(guestRaw)
+          hasUserEdits: norm.hasUserEdits === true && !isUntouchedStarter(guestRaw) && hasContent
         };
       }
       const legacyRaw = safeReadJson(LEGACY_STORAGE_KEY, null);
       if (legacyRaw && typeof legacyRaw === 'object' && Array.isArray(legacyRaw.notes)) {
+        const norm = normalizeLoadedState(legacyRaw);
+        const hasContent =
+          norm.notes.length > 0 ||
+          norm.drawings.length > 0 ||
+          hasNonDefaultBoard(norm.board);
         return {
-          state: normalizeLoadedState(legacyRaw),
+          state: norm,
           sourceKey: LEGACY_STORAGE_KEY,
-          hasUserEdits: !isUntouchedStarter(legacyRaw)
+          hasUserEdits: norm.hasUserEdits === true && !isUntouchedStarter(legacyRaw) && hasContent
         };
       }
       return null;
+    },
+    readGuestMigrationCandidate() {
+      return this.readGuestTransferCandidate();
     },
     clearGuestWorkspace() {
       safeRemoveKey(scopeAreaKey('guest', 'whiteboard_v1'));
       safeRemoveKey(scopeAreaKey('guest', 'whiteboard_dirty'));
       safeRemoveKey(scopeAreaKey('guest', 'whiteboard_watermark'));
       safeRemoveKey(LEGACY_STORAGE_KEY);
+    },
+    clearUidWorkspaceCache(uid) {
+      if (!uid) return;
+      safeRemoveKey(scopeAreaKey(uid, 'whiteboard_v1'));
+      safeRemoveKey(scopeAreaKey(uid, 'whiteboard_dirty'));
+      safeRemoveKey(scopeAreaKey(uid, 'whiteboard_watermark'));
+      safeRemoveKey(scopeAreaKey(uid, 'pending_guest_migration'));
     },
     clearLegacyStorageKey() {
       safeRemoveKey(LEGACY_STORAGE_KEY);

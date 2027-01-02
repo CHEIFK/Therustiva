@@ -370,6 +370,38 @@ function makeConflictCopy(note, label = "Conflict copy", offset = 28) {
   });
 }
 
+export function hasNonDefaultBoardSettings(board) {
+  const b = normalizeBoardSettings(board);
+  return (
+    b.surface !== BOARD_DEFAULTS.surface ||
+    b.grid !== BOARD_DEFAULTS.grid ||
+    b.snap !== BOARD_DEFAULTS.snap ||
+    b.defaultColor !== BOARD_DEFAULTS.defaultColor ||
+    b.defaultFont !== BOARD_DEFAULTS.defaultFont ||
+    b.defaultFontSize !== BOARD_DEFAULTS.defaultFontSize ||
+    b.defaultMode !== BOARD_DEFAULTS.defaultMode
+  );
+}
+
+export function getWorkspaceLastModifiedMs(state, fallbackMs = 0) {
+  const norm = normalizeWhiteboardState(state);
+  let latest = 0;
+  for (const n of norm.notes) {
+    if (Number.isFinite(n.updatedAt) && n.updatedAt > latest) latest = n.updatedAt;
+  }
+  for (const ts of Object.values(norm.deletedNotes || {})) {
+    if (Number.isFinite(ts) && ts > latest) latest = ts;
+  }
+  if (norm.boardUpdatedAt > latest) latest = norm.boardUpdatedAt;
+  if (norm.drawingsUpdatedAt > latest) latest = norm.drawingsUpdatedAt;
+  const fb = Number(fallbackMs) || 0;
+  if (fb > latest) latest = fb;
+  if (!latest && Number.isFinite(norm.lastSaved) && norm.lastSaved > 0) {
+    latest = norm.lastSaved;
+  }
+  return latest;
+}
+
 /**
  * Safely merges local and remote whiteboard states without discarding conflicting edits.
  */
@@ -554,8 +586,8 @@ export function mergeWhiteboardStates({
         } else {
           mergedDeleted[id] = remoteDelTs;
         }
-      } else if (base && !hasDirtyNotes) {
-        // Note existed in our last synced baseline and is gone from remote without local edits -> deleted remotely
+      } else if (!hasDirtyNotes) {
+        // Absent on authoritative remote without local pending note edits -> do not resurrect from cache
       } else {
         mergedNotes.push(ln);
         delete mergedDeleted[id];
